@@ -143,7 +143,7 @@ body.dark #lensHl { mix-blend-mode: screen; }
 #lensZoom.show { opacity: 1; }
 
 .panel { background: rgba(20,15,12,.92); border: 1px solid #3d332b; box-shadow: 0 8px 26px rgba(0,0,0,.5); }
-#lensCtl, #zoomCtl { position: absolute; z-index: 8; display: flex; align-items: center; gap: 4px; zoom: var(--ui);
+#lensCtl, #zoomCtl, #findCtl { position: absolute; z-index: 8; display: flex; align-items: center; gap: 4px; zoom: var(--ui);
   padding: 5px 6px; border-radius: 12px; background: rgba(20,15,12,.92); border: 1px solid #3d332b;
   box-shadow: 0 6px 20px rgba(0,0,0,.45); }
 #lensCtl { top: 10px; right: 10px; transition: top .25s ease; }
@@ -160,13 +160,22 @@ body.xnarrow #lensCtl .sep { display: none; }
 body.xnarrow.lens-low #toast { bottom: 130px; }
 #lensSet button { font-size: 14px; padding: 0 2px; white-space: nowrap; }
 #zoomCtl { right: 12px; bottom: 12px; }
-#lensCtl[hidden], #zoomCtl[hidden] { display: none; }
-#lensCtl button, #zoomCtl button { min-width: 42px; height: 40px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--line);
+#findCtl { left: 50%; bottom: 12px; transform: translateX(-50%); white-space: nowrap; }
+#findNo { min-width: 64px; text-align: center; font-variant-numeric: tabular-nums; }
+#findCtl button[data-f=list] { font-size: 14px; }
+body.find-on #toast { bottom: 84px; }
+body.tts-on #findCtl, body.lens-low #findCtl { bottom: 84px; }
+body.xnarrow.lens-low #findCtl { bottom: 124px; }
+body.find-on.tts-on #toast, body.find-on.lens-low #toast { bottom: 150px; }
+body.xnarrow.find-on.lens-low #toast { bottom: 190px; }
+body.xnarrow.find-on #zoomCtl { bottom: 76px; }
+#lensCtl[hidden], #zoomCtl[hidden], #findCtl[hidden] { display: none; }
+#lensCtl button, #zoomCtl button, #findCtl button { min-width: 42px; height: 40px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--line);
   background: #2a221c; color: var(--fg); font: inherit; font-size: 16px; cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center; }
-#lensCtl button:hover, #zoomCtl button:hover { background: #352b23; }
+#lensCtl button:hover, #zoomCtl button:hover, #findCtl button:hover { background: #352b23; }
 #lensCtl button:active, #zoomCtl button:active { transform: translateY(1px); }
-#lensCtl button svg, #zoomCtl button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+#lensCtl button svg, #zoomCtl button svg, #findCtl button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 #lensCtl button[data-a="fit"], #zoomCtl .txt { font-size: 14px; }
 #lensCtl small { font-size: 13px; margin-left: 1px; }
 #lensCtl .cap { font-size: 13px; color: var(--muted); padding: 0 2px 0 4px; }
@@ -280,6 +289,13 @@ body.dark #notes .note { background: #342c22; color: #eadfca; }
 #side .item .n { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 #side .item .del { width: 32px; height: 32px; border-radius: 6px; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; }
 #side .item .del:hover { background: #4a3b2e; color: var(--fg); }
+#findForm { display: flex; gap: 6px; padding: 4px 2px; }
+#findIn { flex: 1; min-width: 0; height: 40px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: #17120f; color: var(--fg); font: inherit; font-size: 16px; -webkit-user-select: text; }
+#findIn::-webkit-search-cancel-button { display: none; }
+#findMsg { margin: 6px 6px 8px; color: var(--muted); line-height: 1.5; }
+#findOut .t { line-height: 1.5; overflow-wrap: anywhere; }
+#findOut mark { background: #ffb45a; color: #23190f; border-radius: 3px; padding: 0 1px; }
+#findOut .n { flex: none; }
 #side .bmadd { width: 100%; margin: 4px 0 8px; border-color: var(--line); }
 #side .empty { color: var(--muted); padding: 18px 12px; line-height: 1.6; }
 
@@ -320,13 +336,33 @@ body.dark #notes .note { background: #342c22; color: #eadfca; }
 @media (max-width: 560px) { #help dl { grid-template-columns: 1fr; gap: 2px; } #help dd { margin-bottom: 10px; } }
 
 /* ------------------------------------------------------------ 첫 화면 */
-#empty { position: absolute; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; padding: 20px; }
+#empty { position: absolute; inset: 0; z-index: 4; display: flex; padding: 20px; overflow: auto; }
 #empty[hidden] { display: none; }
 #empty .card {
   zoom: var(--ui); max-width: 540px; width: 100%; padding: 34px 30px 26px; border-radius: 16px; text-align: center;
   background: rgba(24,18,14,.86); border: 1px solid rgba(255,255,255,.06);
   box-shadow: 0 20px 60px rgba(0,0,0,.5);
 }
+#empty > .card { margin: auto; position: relative; }
+body.loaded #empty { z-index: 9; background: rgba(0,0,0,.62); }
+body.loaded #empty > .card { background: rgba(24,18,14,.97); }
+body:not(.loaded) #shelfClose { display: none; }
+#empty .close { position: absolute; top: 12px; right: 12px; }
+#empty, #side, #settings, #help { color-scheme: dark; }
+#empty.has > .card { max-width: 860px; padding: 26px 26px 20px; }
+#empty.has .intro, #empty.has #sampleBtn { display: none; }
+#empty.has .actions { margin: 14px 0; }
+#shelfList { list-style: none; margin: 6px 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 14px; text-align: left; }
+#shelfList li { position: relative; min-width: 0; }
+#shelfList .book { display: flex; flex-direction: column; gap: 4px; width: 100%; height: 100%; padding: 8px; border: 1px solid transparent; border-radius: 10px;
+  background: #2a211a; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+#shelfList .book:hover { border-color: var(--line); }
+#shelfList .pic { display: flex; align-items: center; justify-content: center; height: 150px; color: var(--muted); font-size: 14px; background: #1b1511; border-radius: 6px; overflow: hidden; }
+#shelfList .pic img { max-width: 100%; max-height: 100%; box-shadow: 0 2px 8px rgba(0,0,0,.5); }
+#shelfList .t { font-size: 15px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+#shelfList .n { font-size: 13px; color: var(--muted); margin-top: auto; font-variant-numeric: tabular-nums; }
+#shelfList .out { position: absolute; top: 2px; right: 2px; width: 40px; height: 40px; padding: 7px; border: 0; background: none; cursor: pointer; }
+#shelfList .out svg { width: 26px; height: 26px; padding: 5px; box-sizing: border-box; border-radius: 50%; background: rgba(15,11,8,.85); fill: none; stroke: #f3ead9; stroke-width: 2.4; stroke-linecap: round; }
 #empty h1 { margin: 0 0 10px; font-family: "Noto Serif KR", "Batang", "바탕", Georgia, serif; font-size: 30px; font-weight: 700; letter-spacing: -.3px; }
 #empty p { margin: 6px 0; color: var(--muted); line-height: 1.6; font-size: 16px; }
 #empty .actions { display: flex; gap: 10px; justify-content: center; margin: 22px 0 10px; flex-wrap: wrap; }
@@ -342,7 +378,7 @@ body.dragover #stage::after {
   font-size: 20px; background: rgba(0,0,0,.45);
 }
 
-#loading { position: absolute; inset: 0; z-index: 7; display: flex; align-items: center; justify-content: center; gap: 12px;
+#loading { position: absolute; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; gap: 12px;
   background: rgba(20,15,12,.55); font-size: 16px; }
 #loading[hidden] { display: none; }
 .spinner { width: 28px; height: 28px; border-radius: 50%; border: 3px solid rgba(255,255,255,.2); border-top-color: var(--accent); animation: spin .8s linear infinite; }

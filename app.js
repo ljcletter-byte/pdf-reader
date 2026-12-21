@@ -63,7 +63,7 @@ class LocalStandardFontDataFactory {
 
 /* ------------------------------------------------------------- 설정 (저장됨) */
 const CFG = { theme: 'paper', ui: 1, reduceMotion: false,
-  slowClick: false, rightToggle: false, lensFollow: true, keepBars: false, notes: true, penOnly: null, annPos: null };   // penOnly: 펜으로만 칠하기 (null = 펜을 처음 쓰면 켜짐)
+  slowClick: false, rightToggle: false, lensFollow: true, keepBars: false, notes: true, penOnly: null, annPos: null, shelf: !!WEB_VER };   // penOnly: 펜으로만 칠하기 (null = 펜을 처음 쓰면 켜짐)
     // annPos: 형광펜 막대 자리 left|top|right (null = 자동)
 try { Object.assign(CFG, JSON.parse(localStorage.getItem('reader.cfg') || '{}')); } catch (_) { /* 무시 */ }
 function saveCfg() { try { localStorage.setItem('reader.cfg', JSON.stringify(CFG)); } catch (_) {} }
@@ -1150,7 +1150,7 @@ function hover(b) {
 let wheelLast = 0, wheelUsed = false, wheelLock = 0, wheelLinesLock = 0;
 stage.addEventListener('wheel', (e) => {
   if (!S.pdf) return;
-  if (e.target.closest && e.target.closest('#side, #settings, #help, #tts, #lensCtl, #zoomCtl, #annCtl, #annPop')) return;
+  if (e.target.closest && e.target.closest('#side, #settings, #help, #empty, #findCtl, #tts, #lensCtl, #zoomCtl, #annCtl, #annPop')) return;
   e.preventDefault();
   const now = performance.now();
   const d = e.deltaY || e.deltaX;
@@ -1188,6 +1188,7 @@ window.addEventListener('keydown', (e) => {
   if (e.isComposing) return;                       // 한글 조합 중
   if (k === 'Escape' && escape()) { e.preventDefault(); return; }
   if (k === 'Escape' && softFs) { e.preventDefault(); toggleFs(); return; }
+  if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'f' && S.pdf && $('#help').hidden) { e.preventDefault(); openFind(); return; }
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;   // 입력칸·슬라이더·목록은 자기 키를 씀
   if ((tag === 'BUTTON' || tag === 'SUMMARY') && (k === ' ' || k === 'Enter')) return;
   if (!$('#help').hidden) return;
@@ -1195,6 +1196,8 @@ window.addEventListener('keydown', (e) => {
   if (ctrl && k.toLowerCase() === 'o') { e.preventDefault(); openDialog(); return; }
   if (k === '?' || k === 'F1') { e.preventDefault(); showHelp(true); return; }
   if (!S.pdf) return;
+  if (k === 'F3') { e.preventDefault(); if (FIND.q) findStep(e.shiftKey ? -1 : 1); else openFind(); return; }
+  if (!$('#empty').hidden) return;                 // 책장이 열려 있으면 쪽 넘김 키를 쓰지 않음
   if (ctrl && (k === '=' || k === '+')) { e.preventDefault(); zoomStep(1); return; }
   if (ctrl && k === '-') { e.preventDefault(); zoomStep(-1); return; }
   if (ctrl && k === '0') { e.preventDefault(); zoomTo(1); return; }
@@ -1234,9 +1237,11 @@ window.addEventListener('keydown', (e) => {
 function escape() {
   if (!$('#help').hidden) { showHelp(false); return true; }
   if (!$('#settings').hidden) { showSettings(false); return true; }
+  if (S.pdf && !$('#empty').hidden) { showShelf(false); return true; }
   if (ANN.edit) { closePop(); return true; }
   if (!$('#side').hidden) { toggleSide(false); return true; }
   if (document.activeElement === pageInput) return false;
+  if (FIND.i >= 0) { findIn.value = ''; findReset(); return true; }
   if (ANN.tool) { setTool(null); return true; }
   if (lensActive()) { setLens(false); return true; }
   if (zoomGoal() > 1.001) { zoomTo(1); return true; }
@@ -1479,6 +1484,7 @@ $('#settings').addEventListener('click', (e) => {
 $('#settings').addEventListener('change', (e) => {
   const c = e.target.closest('[data-cfg]'); if (!c) return;
   CFG[c.dataset.cfg] = c.checked; saveCfg(); applyCfg();
+  if (c.dataset.cfg === 'shelf') shelfSwitched();
 });
 // 설정 바깥을 누르면 닫힘
 document.addEventListener('pointerdown', (e) => {
@@ -1517,7 +1523,7 @@ function toggleSide(on) {
 $('#tocBtn').addEventListener('click', () => toggleSide());
 $('#sideClose').addEventListener('click', () => toggleSide(false));
 function sideTab(which) {
-  for (const [k, tab, list] of [['toc', '#tabToc', '#tocList'], ['bm', '#tabBm', '#bmList'], ['ann', '#tabAnn', '#annList']]) {
+  for (const [k, tab, list] of [['toc', '#tabToc', '#tocList'], ['bm', '#tabBm', '#bmList'], ['ann', '#tabAnn', '#annList'], ['find', '#tabFind', '#findList']]) {
     $(tab).classList.toggle('on', k === which); $(tab).setAttribute('aria-selected', k === which);
     $(list).hidden = k !== which;
   }
@@ -1549,7 +1555,7 @@ async function buildToc(doc, id) {
   if (id !== S.docId) return;
   if (!outline || !outline.length) {
     box.innerHTML = '<div class="empty">이 PDF에는 목차 정보가 없습니다.<br>책갈피(B 키)로 원하는 쪽을 표시해 두세요.</div>';
-    if ($('#annList').hidden) sideTab(S.bm.size ? 'bm' : 'toc');
+    if ($('#annList').hidden && $('#findList').hidden) sideTab(S.bm.size ? 'bm' : 'toc');
     return;
   }
   const pageOf = async (dest) => {
@@ -1659,13 +1665,15 @@ function pdfError(err) {
   if (n === 'MissingPDFException') return 'PDF 파일을 찾을 수 없습니다.';
   return 'PDF를 열 수 없습니다. (' + (err && err.message ? err.message : err) + ')';
 }
-async function openPdf(data, name, size) {
+async function openPdf(data, name, size, opt) {
   if (!pdfjsLib) { toast('PDF 엔진(lib/pdfjs 폴더)을 찾지 못했습니다. 프로그램 폴더를 통째로 복사했는지 확인해 주세요.', 7000); return; }
   loading(true, '불러오는 중…');
   // 이 리더가 만든 "표시" 사본이면 원본과 표시로 나눔 → 표시를 다시 고칠 수 있음
   const packed = window.PdfMark ? PdfMark.extract(data) : null;
   if (packed) data = packed.data;
-  const bytes = data.length;
+  // 엔진에 넘기면 비워지므로 책장에 둘 것은 먼저 담아 둠
+  const bytes = data.length, held = opt && opt.keep && !opt.kept && CFG.shelf ? new Blob([data]) : null;
+  let locked = false;
   try {
     await ensurePdfWorker();
     const task = pdfjsLib.getDocument({
@@ -1678,6 +1686,7 @@ async function openPdf(data, name, size) {
     });
     // 암호가 걸린 PDF
     task.onPassword = (update, reason) => {
+      locked = true;
       loading(false);
       const pw = window.prompt(reason === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD
         ? '암호가 맞지 않습니다. 다시 입력해 주세요.' : '암호가 걸린 PDF입니다. 암호를 입력해 주세요.');
@@ -1687,7 +1696,7 @@ async function openPdf(data, name, size) {
     };
     const doc = await task.promise;
     stopReading(); closePop();
-    textCache.clear(); textData.clear(); clearHi();
+    textCache.clear(); textData.clear(); clearHi(); findReset(true); findIn.value = '';
     const p1 = await doc.getPage(1);
     const vp = p1.getViewport({ scale: 1 });
     const fp = (doc.fingerprints && doc.fingerprints[0]) || name || '', saved = await Marks.load(annKey(fp, bytes, doc.numPages));
@@ -1718,6 +1727,10 @@ async function openPdf(data, name, size) {
       toast(`지난번에 보던 ${resume}쪽부터 이어서 엽니다.`, 6000, { label: '처음부터', fn: () => jump(1) });
     }
     prefetch();
+    if (opt && opt.keep) {
+      Lib.keep({ id: annKey(fp, bytes, doc.numPages), name: name || '', size: size || 0, n: doc.numPages, bytes, locked }, held)
+        .then((r) => { if (r && !r.thumb && !locked) setTimeout(() => { if (S.pdf === doc) makeThumb(doc, r.id); }, 700); });
+    }
     buildToc(doc, S.docId);
     renderBookmarks();
   } catch (err) {
@@ -1731,7 +1744,7 @@ async function openFile(file) {
   try {
     loading(true, '불러오는 중…');
     const buf = await file.arrayBuffer();
-    await openPdf(new Uint8Array(buf), file.name, file.size);
+    await openPdf(new Uint8Array(buf), file.name, file.size, { keep: true });
   } catch (err) {
     loading(false);
     toast('파일을 읽지 못했습니다: ' + file.name, 6000);
@@ -1754,7 +1767,7 @@ async function openUrl(url, name) {
   }
 }
 function openDialog() { $('#file').click(); }
-$('#openBtn').addEventListener('click', openDialog);
+$('#openBtn').addEventListener('click', () => { if (S.pdf && Lib.rows().length) showShelf($('#empty').hidden); else openDialog(); });
 $('#openBtn2').addEventListener('click', () => $('#file2').click());
 for (const id of ['#file', '#file2']) {
   $(id).addEventListener('change', (e) => { openFile(e.target.files[0]); e.target.value = ''; });
@@ -1780,6 +1793,295 @@ window.addEventListener('drop', (e) => {
   e.preventDefault(); dragDepth = 0; document.body.classList.remove('dragover');
   const f = [...(e.dataTransfer.files || [])].find((x) => /\.pdf$/i.test(x.name) || x.type === 'application/pdf' || /\.json$/i.test(x.name));
   if (f) openFile(f); else toast('PDF 파일만 열 수 있습니다.');
+});
+
+/* ---------------------------------------------------- 책장: 연 책 보관
+ * 이 기기의 브라우저 저장소(IndexedDB)에 PDF 를 담아 두고 첫 화면에서 바로 연다. 밖으로 보내지 않는다.
+ * meta = 제목·날짜·첫 쪽 그림(작아서 한꺼번에 읽음), files = PDF 원본. 표시와 읽던 곳은 여기와 상관없이 따로 남는다. */
+const LIB_BOOKS = 30, LIB_ONE = 300e6, LIB_ALL = 1500e6;
+const Lib = (() => {
+  let dbp = null, rows = [], told = false, first = null;
+  const open = () => dbp || (dbp = new Promise((res) => {
+    let t = 0;
+    const end = (db) => { clearTimeout(t); if (!db) dbp = null; res(db); };
+    try {
+      const q = indexedDB.open('bookshelf-books', 1);
+      t = setTimeout(() => end(null), 5000);
+      q.onupgradeneeded = () => { q.result.createObjectStore('meta', { keyPath: 'id' }); q.result.createObjectStore('files'); };
+      q.onsuccess = () => { const db = q.result; db.onversionchange = () => { db.close(); dbp = null; }; db.onclose = () => { dbp = null; }; end(db); };
+      q.onerror = () => end(null);
+    } catch (_) { end(null); }
+  }));
+  async function tx(mode, fn) {
+    for (let i = 0; ; i++) {
+      const db = await open();
+      if (!db) throw new Error('no db');
+      try {
+        return await new Promise((res, rej) => {
+          const t = db.transaction(['meta', 'files'], mode), q = fn(t.objectStore('meta'), t.objectStore('files'));
+          t.oncomplete = () => res(q && q.result);
+          t.onabort = t.onerror = () => rej(t.error || new Error('abort'));
+        });
+      } catch (err) {
+        if (i || (err && err.name === 'QuotaExceededError')) throw err;
+        try { db.close(); } catch (_) { /* 이미 끊김 */ }
+        dbp = null;
+      }
+    }
+  }
+  async function refresh() {
+    try { rows = (await tx('readonly', (m) => m.getAll())).sort((a, b) => b.t - a.t); } catch (_) { rows = []; }
+    renderShelf();
+  }
+  const put = (r) => tx('readwrite', (m) => { m.put(r); });
+  const drop = (ids) => tx('readwrite', (m, f) => { for (const id of ids) { m.delete(id); f.delete(id); } });
+  const live = () => rows.filter((r) => !r.gone);
+  return {
+    rows: live,
+    // 시작할 때: 지난번에 빼기만 하고 끝난 책을 마저 지움
+    start: () => first || (first = (async () => {
+      await refresh();
+      const ids = rows.filter((r) => r.gone).map((r) => r.id);
+      if (ids.length) { await drop(ids).catch(() => {}); await refresh(); }
+    })()),
+    refresh,
+    async read(id) { const b = await tx('readonly', (m, f) => f.get(id)); if (!b) throw new Error('no file'); return new Uint8Array(await b.arrayBuffer()); },
+    async keep(row, blob) {
+      try {
+        const old = await tx('readonly', (m) => m.get(row.id));
+        if (!old && !blob) return null;
+        if (!old && row.bytes > LIB_ONE) { toast('300MB가 넘는 책은 책장에 보관하지 않습니다. 읽는 데는 문제가 없습니다.', 5000); return null; }
+        const r = { ...old, ...row, t: Date.now(), gone: false };
+        const save = () => tx('readwrite', (m, f) => { m.put(r); if (blob) f.put(blob, r.id); });
+        try { await save(); } catch (err) {
+          // 자리가 없으면 가장 오래된 책을 하나 빼고 한 번 더
+          const last = err && err.name === 'QuotaExceededError' && live().filter((x) => x.id !== r.id).pop();
+          if (!last) throw err;
+          await drop([last.id]); await save();
+        }
+        if (WEB_VER && !ANN.kept && navigator.storage && navigator.storage.persist) { ANN.kept = true; navigator.storage.persist().catch(() => {}); }
+        await refresh();
+        let sum = 0; const out = [];
+        live().forEach((x, i) => { sum += x.bytes; if (i && (i >= LIB_BOOKS || sum > LIB_ALL)) out.push(x.id); });
+        if (out.length) { await drop(out); await refresh(); }
+        return r;
+      } catch (err) {
+        console.warn('book not kept', err);
+        if (!told) { told = true; toast('이 책을 책장에 보관하지 못했습니다(저장 공간 부족 등). 지금 읽는 데는 문제가 없습니다.', 6000); }
+        return null;
+      }
+    },
+    async setThumb(id, thumb) { const r = await tx('readonly', (m) => m.get(id)); if (r) { r.thumb = thumb; await put(r); await refresh(); } },
+    async mark(id, gone) { const r = rows.find((x) => x.id === id); if (r) { r.gone = gone; renderShelf(); await put(r); } },
+    async purge(id) { const r = rows.find((x) => x.id === id); if (r && r.gone) { await drop([id]); await refresh(); } },
+    async clear() { await tx('readwrite', (m, f) => { m.clear(); f.clear(); }); await refresh(); },
+  };
+})();
+// 첫 쪽을 작은 그림으로. 암호가 걸린 책은 내용이 드러나지 않게 그림을 만들지 않는다
+async function makeThumb(doc, id) {
+  try {
+    const pg = await doc.getPage(1), v1 = pg.getViewport({ scale: 1 }), vp = pg.getViewport({ scale: 220 / Math.max(v1.width, v1.height * 0.72) });
+    const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(vp.width)); c.height = Math.max(1, Math.round(vp.height));
+    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+    await pg.render({ canvasContext: x, viewport: vp }).promise;
+    await Lib.setThumb(id, c.toDataURL('image/jpeg', 0.72)); c.width = 0;
+  } catch (_) { /* 그림이 없으면 제목만 보임 */ }
+}
+function renderShelf() {
+  const rows = Lib.rows(), box = $('#shelfList');
+  $('#shelf').hidden = !rows.length; $('#empty').classList.toggle('has', !!rows.length);
+  box.innerHTML = '';
+  for (const r of rows) {
+    const li = document.createElement('li'), b = document.createElement('button'), pic = document.createElement('span'), x = document.createElement('button');
+    let pos = 0; try { pos = JSON.parse(localStorage.getItem(`reader.pos:${r.name}|${r.size}|${r.n}`)).p; } catch (_) { /* 처음 */ }
+    b.className = 'book'; pic.className = 'pic';
+    if (r.thumb) { const im = new Image(); im.alt = ''; im.src = r.thumb; pic.append(im); } else pic.textContent = r.locked ? '암호가 걸린 책' : 'PDF';
+    const t = document.createElement('span'); t.className = 't'; t.textContent = r.name.replace(/\.pdf$/i, '');
+    const n = document.createElement('span'); n.className = 'n'; n.textContent = pos > 1 ? `${pos} / ${r.n}쪽` : `${r.n}쪽`;
+    b.append(pic, t, n); b.addEventListener('click', () => openKept(r));
+    x.className = 'out'; x.title = '책장에서 빼기'; x.setAttribute('aria-label', r.name + ' 책장에서 빼기');
+    x.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+    x.addEventListener('click', () => {
+      Lib.mark(r.id, true).catch(() => {});
+      const timer = setTimeout(() => Lib.purge(r.id).catch(() => {}), 9000);
+      toast('책장에서 뺐습니다. 표시와 읽던 곳은 남아 있습니다.', 8000, { label: '되돌리기', fn: () => { clearTimeout(timer); Lib.mark(r.id, false).catch(() => {}); } });
+    });
+    li.append(b, x); box.append(li);
+  }
+  const mb = rows.reduce((a, r) => a + r.bytes, 0) / 1e6;
+  $('#shelfInfo').textContent = `${rows.length}권 · ${mb < 10 ? mb.toFixed(1) : Math.round(mb)}MB · 이 기기 안에만 보관 (최근 ${LIB_BOOKS}권까지)`;
+}
+async function openKept(r) {
+  loading(true, '불러오는 중…');
+  let data;
+  try { data = await Lib.read(r.id); } catch (_) {
+    loading(false); toast('보관해 둔 파일을 읽지 못했습니다. [PDF 파일 열기]로 다시 골라 주세요. 표시와 읽던 곳은 남아 있습니다.', 7000); return;
+  }
+  await openPdf(data, r.name, r.size, { keep: true, kept: true });
+}
+function showShelf(on) {
+  if (!S.pdf || $('#empty').hidden === !on) return;
+  $('#empty').hidden = !on;
+  if (on) { closePop(); showSettings(false); toggleSide(false); renderShelf(); Lib.refresh(); $('#shelfClose').focus({ preventScroll: true }); }
+}
+$('#shelfClose').addEventListener('click', () => showShelf(false));
+$('#empty').addEventListener('click', (e) => { if (e.target === e.currentTarget) showShelf(false); });
+async function shelfSwitched() {
+  const n = Lib.rows().length;
+  if (CFG.shelf) toast('이제부터 여는 책을 이 기기의 책장에 보관합니다.', 3500);
+  else if (n && window.confirm(`책장에 보관한 책 ${n}권을 이 기기에서 지울까요?\n(표시와 읽던 곳, 원본 파일은 그대로 남습니다)`)) {
+    try { await Lib.clear(); } catch (_) { toast('지우지 못했습니다. 다시 해 주세요.'); }
+  }
+}
+
+/* ---------------------------------------------------------- 본문 찾기
+ * 띄어쓰기·줄바꿈·대소문자를 무시하고 찾는다. 쪽마다 글자만 모아 두고(FIND.text), 자리는 보이는 쪽만 계산한다 */
+const FIND = { q: '', hits: [], i: -1, tok: 0, text: new Map(), hi: new Map(), busy: false, want: false };
+const FIND_MAX = 500, findIn = $('#findIn'), findCtl = $('#findCtl');
+function foldText(str, at) {
+  let out = '';
+  const re = /[\u1100-\u115f][\u1160-\u11a7]?[\u11a8-\u11ff]?|[\s\S]/g;      // 자모로 풀어 쓴 한글도 한 글자로
+  for (let m; (m = re.exec(str));) {
+    const x = m[0] < '\u0080' ? m[0].toLowerCase() : m[0].normalize('NFKC').toLowerCase();
+    for (let k = 0; k < x.length; k++) if (!/[\s\u00ad\u200b-\u200d\ufeff]/.test(x[k])) { out += x[k]; if (at) at.push([m.index, m.index + m[0].length]); }
+  }
+  return out;
+}
+function findHits(str, q) {
+  const at = [], f = foldText(str, at), out = [];
+  for (let i = f.indexOf(q); i >= 0; i = f.indexOf(q, i + q.length)) out.push([at[i][0], at[i + q.length - 1][1]]);
+  return out;
+}
+async function findText(doc, n) {
+  const tc = await (await doc.getPage(n)).getTextContent();
+  let s = '';
+  for (const it of tc.items) if (typeof it.str === 'string') s += it.str + (it.hasEOL ? '\n' : '');     // extractText 와 같은 글자 순서
+  return s;
+}
+function findReset(all) {
+  FIND.tok++; FIND.q = ''; FIND.hits = []; FIND.i = -1; FIND.busy = FIND.want = false; FIND.hi.clear();
+  if (all) FIND.text.clear();
+  $('#findOut').innerHTML = ''; $('#findMsg').textContent = '찾을 말을 넣어 주세요. 띄어쓰기는 달라도 됩니다.';
+  updateFindUi(); requestDraw();
+}
+function updateFindUi() {
+  const on = FIND.i >= 0;
+  findCtl.hidden = !on; document.body.classList.toggle('find-on', on);
+  if (on) $('#findNo').textContent = `${FIND.i + 1} / ${FIND.hits.length}${FIND.busy ? '…' : ''}`;
+  const old = $('#findOut .cur'), now = $('#findOut').children[FIND.i];
+  if (old && old !== now) old.classList.remove('cur');
+  if (now) now.classList.add('cur');
+}
+function findItem(str, h, i) {
+  const b = document.createElement('button'), t = document.createElement('span'), n = document.createElement('span'), mk = document.createElement('mark');
+  const cut = (s) => s.replace(/\s+/g, ' ');
+  b.className = 'item'; t.className = 't'; n.className = 'n'; n.textContent = h.p + '쪽'; mk.textContent = cut(str.slice(h.a, h.b));
+  t.append((h.a > 16 ? '…' : '') + cut(str.slice(Math.max(0, h.a - 16), h.a)), mk, cut(str.slice(h.b, h.b + 40)));
+  b.append(t, n); b.addEventListener('click', () => findPick(i));
+  return b;
+}
+async function findRun(go) {
+  if (!S.pdf) return;
+  const q = foldText(findIn.value);
+  if (!q) { findReset(); return; }
+  if (q === FIND.q) { if (go) { if (FIND.i >= 0) findStep(1); else findFirst(); } return; }
+  findReset();
+  const tok = FIND.tok, doc = S.pdf, msg = $('#findMsg'), out = $('#findOut');
+  FIND.q = q; FIND.busy = true; FIND.want = !!go;
+  let blank = 0, last = performance.now();
+  for (let n = 1; n <= S.n && FIND.hits.length < FIND_MAX; n++) {
+    let s = FIND.text.get(n);
+    if (s === undefined) {
+      try { s = await findText(doc, n); } catch (_) { s = ''; }
+      if (tok !== FIND.tok || doc !== S.pdf) return;
+      FIND.text.set(n, s);
+    }
+    if (!s.trim()) blank++;
+    for (const [a, b] of findHits(s, q)) {
+      if (FIND.hits.length >= FIND_MAX) break;
+      const h = { p: n, a, b }; FIND.hits.push(h); out.append(findItem(s, h, FIND.hits.length - 1));
+    }
+    if (FIND.want && FIND.hits.length && FIND.hits[FIND.hits.length - 1].p >= firstVisible()) findFirst();
+    if (performance.now() - last > 120) {
+      msg.textContent = `찾는 중… ${n} / ${S.n}쪽 · ${FIND.hits.length}곳`; updateFindUi();
+      await new Promise((r) => setTimeout(r)); last = performance.now();
+      if (tok !== FIND.tok) return;
+    }
+  }
+  FIND.busy = false;
+  const c = FIND.hits.length;
+  msg.textContent = c >= FIND_MAX ? `너무 많아 앞의 ${FIND_MAX}곳만 보여 줍니다. 더 긴 말로 찾아 보세요.`
+    : c ? `${c}곳에서 찾았습니다.`
+    : blank === S.n ? '글자 정보가 없는 PDF(사진으로 스캔한 책 등)라 찾을 수 없습니다.' : '찾는 말이 없습니다.';
+  if (blank < S.n && blank > S.n * 0.2) msg.textContent += ` (글자 정보가 없는 ${blank}쪽은 빼고 찾았습니다)`;
+  if (FIND.want) findFirst(); else updateFindUi();
+  requestDraw();
+}
+// 지금 보는 쪽부터 뒤로 처음 나오는 곳. 없으면 맨 앞
+function findFirst() {
+  const f = firstVisible(), i = FIND.hits.findIndex((h) => h.p >= f);
+  if (i < 0 && FIND.busy) { FIND.want = true; return; }      // 아직 찾는 중이면 나올 때까지 기다림
+  FIND.want = false;
+  if (FIND.hits.length) findPick(Math.max(0, i));
+}
+function findStep(d) {
+  const n = FIND.hits.length;
+  if (n) findPick(FIND.i < 0 ? 0 : (FIND.i + d + n) % n); else if (!FIND.busy) toast('찾는 말이 없습니다.', 1800);
+}
+async function findPick(i) {
+  const h = FIND.hits[i], tok = FIND.tok;
+  if (!h) return;
+  FIND.want = false; FIND.i = i; updateFindUi();
+  if (!visiblePages().includes(h.p) || S.turn) jump(h.p);
+  requestDraw();
+  let d; try { d = await getText(h.p); } catch (_) { return; }
+  if (tok !== FIND.tok || FIND.i !== i || !visiblePages().includes(h.p)) return;
+  const r = rectsFor(d, h.a, h.b)[0];
+  if (!r) return;
+  const bx = (h.p === view().right ? 0 : -S.W) + (r[0] + r[2]) / 2 * S.W, by = (r[1] + r[3]) / 2 * S.H;
+  if (lens.latched) { lens.bx = bx; lens.by = by; lens.show = true; placeLensWindow(); drawLens(); }
+  let [x, y] = bookToScreen(bx, by);
+  if (Z.k > 1.001 && (x < S.cw * 0.15 || x > S.cw * 0.85 || y < S.ch * 0.15 || y > S.ch * 0.8)) { panBy(S.cw / 2 - x, S.ch / 2 - y); x = S.cw / 2; y = S.ch / 2; }
+  // 옆 패널이 찾은 곳을 덮으면 패널을 닫음 (아래 막대의 [목록]으로 다시 엶)
+  const side = $('#side');
+  if (!side.hidden && x - (r[2] - r[0]) * S.W * Z.k / 2 < side.getBoundingClientRect().width + 8) { findIn.blur(); toggleSide(false); }
+  const it = $('#findOut').children[i];
+  if (it && !side.hidden) it.scrollIntoView({ block: 'nearest' });
+}
+function drawFind(c, toScreen) {
+  if (!FIND.hits.length || !S.pdf || (S.turn && S.turn.kind !== 'peek')) return;
+  const v = view(), dark = (THEMES[CFG.theme] || THEMES.paper).dark, cur = FIND.hits[FIND.i];
+  for (const [p, x0] of [[v.left, -S.W], [v.right, 0]]) {
+    if (!p) continue;
+    let hi = FIND.hi.get(p);
+    if (!hi || hi.n !== FIND.hits.length) {
+      const hs = FIND.hits.filter((h) => h.p === p), d = textData.get(p);
+      if (hs.length && !d) { getText(p).then(requestDraw).catch(() => {}); continue; }
+      FIND.hi.set(p, hi = { n: FIND.hits.length, list: hs.map((h) => ({ h, r: rectsFor(d, h.a, h.b) })) });
+    }
+    for (const { h, r } of hi.list) for (const q of r) {
+      const [ax, ay] = toScreen(x0 + q[0] * S.W, q[1] * S.H), [bx, by] = toScreen(x0 + q[2] * S.W, q[3] * S.H);
+      c.fillStyle = dark ? 'rgba(165, 80, 0, .85)' : 'rgba(255, 150, 40, .5)'; c.fillRect(ax - 1, ay, bx - ax + 2, by - ay);
+      if (h === cur) { c.strokeStyle = dark ? '#ffd9a0' : '#d0241c'; c.lineWidth = 2.5; c.strokeRect(ax - 3, ay - 2, bx - ax + 6, by - ay + 4); }
+    }
+  }
+}
+function openFind() {
+  if (!S.pdf) return;
+  showShelf(false); showSettings(false);
+  if ($('#side').hidden) toggleSide(true);
+  sideTab('find'); findIn.focus({ preventScroll: true }); findIn.select();
+}
+let findTimer = 0;
+findIn.addEventListener('input', () => { clearTimeout(findTimer); findTimer = setTimeout(() => { if (foldText(findIn.value).length !== 1) findRun(); }, 350); });   // 한 글자는 [찾기]를 눌러야 찾음
+$('#findForm').addEventListener('submit', (e) => { e.preventDefault(); clearTimeout(findTimer); findRun(true); });
+$('#findClear').addEventListener('click', () => { findIn.value = ''; clearTimeout(findTimer); findReset(); findIn.focus(); });
+$('#tabFind').addEventListener('click', openFind);
+findCtl.addEventListener('click', (e) => {
+  const b = e.target.closest('button'), a = b && b.dataset.f;
+  if (a === 'prev') findStep(-1); else if (a === 'next') findStep(1);
+  else if (a === 'list') { if ($('#side').hidden) toggleSide(true); sideTab('find'); const it = $('#findOut .cur'); if (it) it.scrollIntoView({ block: 'center' }); }
+  else if (a === 'x') { findIn.value = ''; findReset(); }
 });
 
 /* --------------------------------------------------------------- 돋보기 */
@@ -2103,6 +2405,7 @@ function drawLens() {
   hc.setTransform(1, 0, 0, 1, 0, 0); hc.clearRect(0, 0, pw, ph);
   hc.setTransform(dpr, 0, 0, dpr, 0, 0);
   drawMarks(hc, toL, true);
+  drawFind(hc, toL);
   drawHighlight(hc, (bx, by) => toL(bx, by));
 }
 $('#lensBtn').addEventListener('click', () => setLens(!lens.latched));
@@ -2356,6 +2659,7 @@ function drawOverlay() {
   octx.clearRect(0, 0, ov.width, ov.height);
   octx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
   drawMarks(octx, bookToScreen, false);
+  drawFind(octx, bookToScreen);
   drawHighlight(octx, bookToScreen);
   updateRibbon();
 }
@@ -3383,6 +3687,7 @@ $('#loadMarks').addEventListener('click', () => $('#marksFile').click());
 $('#marksFile').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importMarks(f); });
 
 applyCfg();
+Lib.start();
 new ResizeObserver(() => layout()).observe(stage);
 layout(); updateUI();
 
@@ -3399,7 +3704,7 @@ if (WEB_VER) {
     let reg = null, asked = false, checked = Date.now();
     const offer = () => {
       if (!reg || !reg.waiting || !navigator.serviceWorker.controller) return;
-      $('#updMsg').textContent = S.pdf ? '새 버전이 있습니다. 바꾸면 PDF를 다시 골라 열어야 합니다(표시와 읽던 쪽은 남습니다).' : '새 버전이 있습니다.';
+      $('#updMsg').textContent = S.pdf && CFG.shelf ? '새 버전이 있습니다. 바꾼 뒤 책장에서 책을 누르면 이어서 볼 수 있습니다.' : S.pdf ? '새 버전이 있습니다. 바꾸면 PDF를 다시 골라 열어야 합니다(표시와 읽던 쪽은 남습니다).' : '새 버전이 있습니다.';
       bar.hidden = false;
     };
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((r) => {
@@ -3419,5 +3724,5 @@ if (WEB_VER) {
 }
 
 // 디버깅/테스트용
-window.__reader = { S, Z, CFG, curlGeometry, go, jump, cache, lens, RD, textData, getText, setZoom, applyCfg, hiCache, pageLayout, lensMoveLine, ANN, zoomTo, panBy, setTool, annDo, annUndo, bookToScreen, buildPdf, importMarks, openPdf, marksPayload, Marks, setInk };
+window.__reader = { S, Z, CFG, curlGeometry, go, jump, cache, lens, RD, textData, getText, setZoom, applyCfg, hiCache, pageLayout, lensMoveLine, ANN, zoomTo, panBy, setTool, annDo, annUndo, bookToScreen, buildPdf, importMarks, openPdf, marksPayload, Marks, Lib, FIND, findRun, findStep, openFile, setInk };
 })();
