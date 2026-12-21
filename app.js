@@ -1098,12 +1098,14 @@ function startPinch() {
   stopGlide();
   cancelPress();
   const [a, b] = [...touches.values()];
+  if (lens.latched) { pinch = { lens: lens.scale, d0: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1 }; return; }   // 돋보기가 켜져 있으면 돋보기 글자 크기
   pinch = { d0: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, k0: Z.k, m0: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], z0: { x: Z.x, y: Z.y } };
   requestDraw();
 }
 function movePinch() {
   const [a, b] = [...touches.values()];
   const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+  if (pinch.lens) { setLensScale(pinch.lens * d / pinch.d0); return; }
   const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
   Z.x = pinch.z0.x + m[0] - pinch.m0[0]; Z.y = pinch.z0.y + m[1] - pinch.m0[1];
   setZoom(pinch.k0 * d / pinch.d0, m[0], m[1], true);
@@ -1783,8 +1785,9 @@ window.addEventListener('drop', (e) => {
 /* --------------------------------------------------------------- 돋보기 */
 const lensEl = $('#lens'), lensCv = $('#lensCanvas'), lensHl = $('#lensHl'), lensZoomEl = $('#lensZoom');
 // latched: 고정(두 번 클릭/버튼/Z) · holding: 오른쪽 버튼이나 손가락을 누르고 있는 동안
+const LENS_LINES = 10;
 const lens = { latched: false, holding: false, show: false, sx: 0, sy: 0, bx: 0, by: 0, touch: false, placed: false, z: 2,
-  lines: clamp(parseInt(localStorage.getItem('reader.lensLines'), 10) || 4, 2, 6),
+  lines: clamp(parseInt(localStorage.getItem('reader.lensLines'), 10) || 4, 1, LENS_LINES),
   scale: clamp(parseFloat(localStorage.getItem('reader.lensScale')) || 1, 0.5, 3) };   // scale 1 = 한 줄이 꼭 맞는 글자 크기
 const lensActive = () => lens.latched || lens.holding;
 const hiCache = new Map();          // page -> { canvas, key, pending }
@@ -1848,24 +1851,39 @@ function placeLensWindow() { lens.exact = true; const [sx, sy] = bookToScreen(le
 function lensLatchedUi(on) {
   setPressed($('#lensBtn'), on);
   lensCtl.hidden = !on;
+  document.body.classList.remove('lens-low');
+  if (on) lens.barH = lensCtl.getBoundingClientRect().height + 16;
   if (!on) return;
   if (S.turn && S.turn.kind === 'peek') S.turn = null;
   const v = view(); hiFor(v.left); hiFor(v.right);
   toast(lens.touch
-    ? '돋보기 고정 · 손가락으로 움직이기 · 위 막대의 ◀ ▶ 로 쪽 넘기기 · ✕ 로 끄기'
+    ? '돋보기 고정 · 한 손가락 = 움직이기 · 두 손가락 벌리기 = 글자 크기 · 막대의 − + 로 줄 수'
     : '돋보기 고정 · 휠 = 글자 크기 · ↑↓ = 한 줄씩 · Esc 또는 Z = 끄기', 3600);
 }
 function setLensLines(n) {
-  lens.lines = clamp(Math.round(n), 2, 6);
+  n = clamp(Math.round(n), 1, LENS_LINES);
+  if (n > lens.lines && lens.room && n > lens.room) { toast('화면에 줄이 더 들어가지 않습니다. 글자를 작게 하면 더 많이 보입니다.', 3500); return; }
+  lens.lines = n; updateLensUi();
   localStorage.setItem('reader.lensLines', lens.lines);
   drawLens();
 }
 function setLensScale(s) {
   lens.scale = clamp(s, 0.5, 3);
   if (Math.abs(lens.scale - 1) < 0.04) lens.scale = 1;   // 한 줄 맞춤 크기에 살짝 붙게
-  localStorage.setItem('reader.lensScale', lens.scale.toFixed(3));
+  localStorage.setItem('reader.lensScale', lens.scale.toFixed(3)); updateLensUi();
   drawLens();
 }
+function updateLensUi() {
+  for (const el of document.querySelectorAll('.lens-pct')) el.textContent = Math.round(lens.scale * 100) + '%';
+  for (const el of document.querySelectorAll('.lens-n')) el.textContent = lens.lines + '줄';
+}
+updateLensUi();
+$('#lensSet').addEventListener('click', (e) => {
+  const b = e.target.closest('button'), a = b && b.dataset.lens;
+  if (a === 's+' || a === 's-') setLensScale(lens.scale * (a === 's+' ? 1.15 : 1 / 1.15));
+  else if (a === 'l+' || a === 'l-') setLensLines(lens.lines + (a === 'l+' ? 1 : -1));
+  else if (a === 'fit') { setLensScale(1); setLensLines(4); }
+});
 // 고정했을 때 나타나는 조절 막대 (터치에서도 쓸 수 있도록 쪽 넘김 포함)
 const lensCtl = $('#lensCtl');
 lensCtl.addEventListener('click', (e) => {
@@ -1903,7 +1921,10 @@ function lensPointer(e, kind) {
   const [sx, sy] = stageXY(e);
   lens.touch = isTouch(e);
   if (kind === 'up') {
-    if (lens.touch && lens.holding) { lens.holding = false; lens.show = lens.latched; }
+    if (lens.touch && lens.holding) {
+      lens.holding = false; lens.show = lens.latched;
+      if (!lens.told) { lens.told = true; toast('돋보기의 글자 크기와 줄 수를 바꿀 수 있습니다.', 6000, { label: '조절하기', fn: () => { const { bx, by } = lens; setLens(true); lens.bx = bx; lens.by = by; lens.show = true; placeLensWindow(); drawLens(); } }); }
+    }
     drawLens(); return;
   }
   if (kind === 'down') {
@@ -2016,6 +2037,7 @@ function drawLens() {
   const z = (lens.vis.z *= Math.pow(zGoal / lens.vis.z, ease(dt, 70)));
   const lw = Math.min(maxW, contentW * fitZ);
   const lineH = Lo.lh * H * z;
+  lens.room = Math.max(1, Math.floor(S.ch * 0.75 / (Lo.lh * H * zGoal) - 0.35));
   const lh = clamp(lens.lines * lineH + lineH * 0.35, 48, S.ch * 0.75);
   // 가로: 한 줄이 다 들어가면 가운데 고정, 넘치면 마우스 좌우 위치를 따라 줄을 훑음
   const cL = x0 + Lo.u0 * W - pad;
@@ -2043,6 +2065,11 @@ function drawLens() {
   lensEl.style.width = lw + 'px'; lensEl.style.height = lh + 'px';
   lensEl.style.left = (S.cw - lw) / 2 + 'px';
   lensEl.style.top = top + 'px';
+  // 조절 막대가 돋보기 글을 가리지 않게 위·아래로 비켜남
+  if (lens.latched) {
+    const low = document.body.classList.contains('lens-low'), h = lens.barH || 66;
+    if (!low && top < h) document.body.classList.add('lens-low'); else if (low && top > h + 12 && top + lh > S.ch - h) document.body.classList.remove('lens-low');
+  }
   // 배율/줄 수 표시는 바뀔 때만 잠깐 보여 줌 (글자를 가리지 않도록)
   const label = `${lens.lines}줄 · ${z.toFixed(1)}×`;
   if (wasHidden || lensZoomEl.textContent !== label) {
@@ -2592,7 +2619,7 @@ function annDelete(id) {
 /* 종이에 칠하기: 텍스처 캔버스(크기 w×h)에 곱하기로 칠하고,
  * 어두운 종이에서도 색이 살도록 칠한 자리를 알파값으로 표시해 둔다 (셰이더 tone 참고) */
 function paintMarks(ctx, n, w, h) {
-  const on = marksOn(n), ms = on.filter((m) => m.t !== 'memo' && m.t !== 'ink'), ink = on.filter((m) => m.t === 'ink' && !erased(m));
+  const on = marksOn(n), ms = on.filter((m) => m.t !== 'memo' && m.t !== 'ink' && !erased(m)), ink = on.filter((m) => m.t === 'ink' && !erased(m));
   if (ms.length) {
     const each = (m) => { for (const r of markRects(m)) ctx.fillRect(r[0], r[1], r[2] - r[0], r[3] - r[1]); };
     ctx.save(); ctx.setTransform(w, 0, 0, h, 0, 0);
@@ -2616,7 +2643,7 @@ function drawMarks(c, toScreen, all) {
   const v = view(), dark = annDark();
   const list = ANN.drag && ANN.drag.mark ? [...ANN.list, ANN.drag.mark] : ANN.list;
   for (const m of list) {
-    if (m.t === 'memo' || m.t === 'ink' || (m.p !== v.left && m.p !== v.right)) continue;
+    if (m.t === 'memo' || m.t === 'ink' || erased(m) || (m.p !== v.left && m.p !== v.right)) continue;
     const e = cache.get(m.p);
     if (!all && e && e.tex && e.baked && e.baked.has(m.id)) continue;
     const x0 = m.p === v.right ? 0 : -S.W;
@@ -2790,13 +2817,16 @@ function inkCommit(D) {
   ANN.drag = null;
   annDo([{ id: D.mid, a: null, b: { id: D.mid, p: D.p, t: 'ink', c: D.c, w: D.w, s: D.s, n: '', q: '', d: Date.now(), m: Date.now() } }]);
 }
-// 지우개: 지나간 자리에 닿은 획을 통째로
+/* 지우개: 지나간 자리에 닿은 획이나 형광펜·밑줄·영역을 통째로 (메모 핀은 빼고).
+ * 형광펜 위에 쓴 글씨를 지우려는 때가 많으므로, 한 번 문지르는 동안 글씨에 닿으면 형광펜은 그대로 둔다 */
 function eraseTo(D, q) {
   const b = [q.u * IU, q.v * IU / S.aspect], a = D.last || b, R0 = 9 / (S.W * Z.k) * IU;
   D.last = b;
   const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / (R0 * 0.7)));
   let hit = false;
+  const cand = [];
   for (const m of ANN.list) {
+    if (m.t !== 'ink' && m.t !== 'memo' && m.p === D.p && !D.ink && !D.gone.has(m.id)) cand.push(m);
     if (m.t !== 'ink' || m.p !== D.p || D.gone.has(m.id)) continue;
     const { q: pts, box } = inkShape(m);
     for (let i = 0; i <= n && !D.gone.has(m.id); i++) {
@@ -2805,9 +2835,13 @@ function eraseTo(D, q) {
       for (let j = 0; j < pts.length; j++) {
         const s = pts[Math.max(0, j - 1)], t = pts[j], dx = t[0] - s[0], dy = t[1] - s[1];
         const k = clamp(((x - s[0]) * dx + (y - s[1]) * dy) / (dx * dx + dy * dy || 1));
-        if (Math.hypot(x - s[0] - dx * k, y - s[1] - dy * k) < R0 + t[2]) { D.gone.add(m.id); hit = true; break; }
+        if (Math.hypot(x - s[0] - dx * k, y - s[1] - dy * k) < R0 + t[2]) { D.gone.add(m.id); hit = true; if (!D.ink) { D.ink = true; for (const id of [...D.gone]) if (markOf(id).t !== 'ink') D.gone.delete(id); } break; }
       }
     }
+  }
+  if (!D.ink) for (const m of cand) for (let i = 0; i <= n; i++) {
+    const u = (a[0] + (b[0] - a[0]) * i / n) / IU, v = (a[1] + (b[1] - a[1]) * i / n) / IU * S.aspect;
+    if (m.r.some((r) => u >= r[0] && u <= r[2] && v >= r[1] && v <= r[3])) { D.gone.add(m.id); hit = true; break; }
   }
   if (hit) { bumpPage(D.p); ANN.at = 0; requestDraw(); }
 }
@@ -2822,6 +2856,7 @@ function inkUp(e, cancelled) {
   ANN.drag = null;
   const ops = [...D.gone].map((id) => ({ id, a: markOf(id), b: null })).filter((o) => o.a);
   if (ops.length) annDo(ops); else requestDraw();
+  if (ops.some((o) => o.a.n)) toast('메모가 달린 표시도 함께 지웠습니다.', 6000, { label: '되돌리기', fn: () => annUndo() });
 }
 // 쓰던 것을 없던 일로 (손바닥이 먼저 닿았던 경우)
 function dropDrag() {
@@ -2895,7 +2930,7 @@ function annMove(e) {
   if (e) {
     D.b = toUV(toBook(e), D.x0);
     const [x, y] = stageXY(e);
-    if (Math.hypot(x - D.sxy[0], y - D.sxy[1]) > 5) D.moved = true;
+    if (Math.hypot(x - D.sxy[0], y - D.sxy[1]) > (e.pointerType === 'mouse' ? 5 : 8)) D.moved = true;     // 펜으로 누를 때의 작은 흔들림은 누르기로 봄
   }
   if (D.moved) { D.mark = annBuild(D); requestDraw(); }
 }
@@ -2940,7 +2975,12 @@ async function annUp(e, cancelled) {
   if (id !== S.docId || !ANN.tool) return;
   const m = annBuild(D);
   if (!m) { requestDraw(); return; }
-  annDo([{ id: m.id, a: null, b: m }]);
+  // 이미 칠한 곳을 또 칠하면 겹쳐 쌓지 않음 (겹치면 하나를 지워도 남아 보임)
+  const near = marksOn(m.p).filter((x) => x.t === m.t);
+  const inside = (x, y) => x.r.every((r) => y.r.some((q) => r[0] >= q[0] - 0.004 && r[2] <= q[2] + 0.004 && r[1] >= q[1] - 0.004 && r[3] <= q[3] + 0.004));
+  const had = near.find((x) => x.c === m.c && inside(m, x));
+  if (had) { openPop(had.id); requestDraw(); return; }
+  annDo([...near.filter((x) => !x.n && inside(x, m)).map((x) => ({ id: x.id, a: x, b: null })), { id: m.id, a: null, b: m }]);
   if (ANN.tool === 'memo') openPop(m.id);
 }
 // 책 좌표 위치에 있는 표시 (나중에 칠한 것이 먼저)
@@ -2969,7 +3009,7 @@ function setTool(t) {
     for (const p of visiblePages()) getText(p).catch(() => {});
     ANN.last = t; localStorage.setItem('reader.annTool', t);
     if (isInk(t)) {
-      if (!ANN.inkHinted) { ANN.inkHinted = true; toast('쪽 위에 그대로 쓰면 됩니다 · 지우개는 닿은 획을 통째로 지웁니다 · 저절로 저장됩니다', 5000); }
+      if (!ANN.inkHinted) { ANN.inkHinted = true; toast('쪽 위에 그대로 쓰면 됩니다 · 지우개는 닿은 글씨나 형광펜을 통째로 지웁니다 · 저절로 저장됩니다', 5000); }
     } else if (!ANN.hinted) { ANN.hinted = true; toast('글자 위를 끌면 칠해집니다 · 칠한 곳을 누르면 색 바꾸기·메모·지우기 · Esc = 끝내기', 5000); }
   }
   annCtl.hidden = !t;

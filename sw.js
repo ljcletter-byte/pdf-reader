@@ -1,17 +1,17 @@
 /* 책장 PDF 리더 서비스 워커 — 프로그램 파일을 기기에 담아 두어 인터넷 없이도 열리게 합니다.
  * tools/build_web.py 가 버전과 파일 목록을 채워 넣습니다. 직접 고치지 마세요.
  * PDF 와 형광펜·메모는 여기서 다루지 않습니다(어디로도 보내지 않음). */
-const APP = 'bookshelf-app-2026.12.21-308dfc', LIB = 'bookshelf-lib-cdafee3703';
+const APP = 'bookshelf-app-2026.12.22-d043ce', LIB = 'bookshelf-lib-cdafee3703';
 const APP_FILES = {
- "app.js": "5ab715d42ed8046b1b4af005cea7105d80304845cca6b5789dd0f5e96cc6dc93",
+ "app.js": "749fec3206427c9f5e72cb11f9f2eaa7f474ba10f2f6bfc65ac059e29c830f5c",
  "icons/apple-touch-icon.png": "c887ab1f647244f042103749be350c88591ef961b3a37809e8b2627b506d7db9",
  "icons/icon-192.png": "f82f6e80ccaddba259e29613d3b98daaaa51c67bdc2cce6a8601678d3e750d5c",
  "icons/icon-512.png": "f91fdd7c08ef519c3f60f1a732b118621c972a4d7aa5fb0281769fb8a7645d04",
  "icons/icon-maskable-512.png": "1ff3c92d818d59fe479868fb72ac126554523e1ddba1a1751b455a52240a4756",
- "index.html": "9b672666b978d72c363a9df06dbe353899c1bfa84c83317dfc60a16c02737d8f",
+ "index.html": "2720e28bb20c14a11592de4a223fa87c3067bbc5c115abb5754ba039368216c7",
  "manifest.webmanifest": "ba5f99ee3e81058cb8f6ba38b850dfc13111eca789efd2ddd6f1aa2282802fdd",
  "pdfmark.js": "376e116194cfcac2d739e8ae31d9cc387c6cb74ed7f711b91a2e0024adf2fbd2",
- "style.css": "5447d065a83d4da6af8399cc2c4dc8eb1c3dfa2b9fef4246b939665fe040c47e"
+ "style.css": "21358a814a96c3b423d9f4b654c29178f3aabe7fc315f347500b49dbdbc3edd5"
 };   // 주소: SHA-256
 const LIB_FILES = {
 "lib/pdfjs/cmaps/78-EUC-H.bcmap.js": "25fa98aea545c3817ac1f682d8b449f34bf3a8dc21cb858f5360a9041400dae7",

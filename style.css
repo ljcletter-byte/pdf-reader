@@ -147,6 +147,18 @@ body.dark #lensHl { mix-blend-mode: screen; }
   padding: 5px 6px; border-radius: 12px; background: rgba(20,15,12,.92); border: 1px solid #3d332b;
   box-shadow: 0 6px 20px rgba(0,0,0,.45); }
 #lensCtl { top: 10px; right: 10px; transition: top .25s ease; }
+body.lens-low #lensCtl { top: auto; bottom: 12px; right: auto; left: 10px; }
+body.xnarrow.lens-low #lensCtl { right: 6px; left: 6px; }
+body.lens-low.tts-on #lensCtl { bottom: 78px; }
+body.lens-low #toast { bottom: 84px; }
+body.lens-low.tts-on #toast { bottom: 150px; }
+#lensCtl .cap b, #settings h2 b { color: var(--fg); font-variant-numeric: tabular-nums; }
+#lensCtl .cap b { display: inline-block; min-width: 34px; text-align: center; }
+#lensCtl { white-space: nowrap; }
+body.xnarrow #lensCtl { flex-wrap: wrap; justify-content: center; left: 6px; right: 6px; }
+body.xnarrow #lensCtl .sep { display: none; }
+body.xnarrow.lens-low #toast { bottom: 130px; }
+#lensSet button { font-size: 14px; padding: 0 2px; white-space: nowrap; }
 #zoomCtl { right: 12px; bottom: 12px; }
 #lensCtl[hidden], #zoomCtl[hidden] { display: none; }
 #lensCtl button, #zoomCtl button { min-width: 42px; height: 40px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--line);
