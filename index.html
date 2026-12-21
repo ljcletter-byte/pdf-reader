@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' data: blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="app-version" content="2026.12.21-ec9050">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#1d1713">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="PDF 리더">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<title>책장 PDF 리더</title>
+<link rel="stylesheet" href="style.css">
+<script src="lib/pdfjs/pdf.min.js"></script>
+</head>
+<body class="theme-paper">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <filter id="toneF" color-interpolation-filters="sRGB"><feColorMatrix id="toneM" type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 1 0"/></filter>
+</svg>
+
+<header id="bar">
+  <div class="group left">
+    <button id="openBtn" class="btn primary" title="PDF 열기 (Ctrl+O)" aria-label="PDF 열기">
+      <svg viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2h9A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
+      <span class="lbl">PDF 열기</span>
+    </button>
+    <input type="file" id="file" accept="application/pdf,.pdf" hidden>
+    <button id="tocBtn" class="btn icon" title="목차 · 책갈피 · 표시 목록 (T)" aria-label="목차, 책갈피, 표시 목록" aria-pressed="false">
+      <svg viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r=".6"/><circle cx="4" cy="12" r=".6"/><circle cx="4" cy="18" r=".6"/></svg>
+    </button>
+    <div class="title" id="docTitle"></div>
+  </div>
+  <div class="group center">
+    <button id="prev" class="btn icon" title="이전 쪽 (←)" aria-label="이전 쪽"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <div class="pageinfo">
+      <input id="pageInput" inputmode="numeric" autocomplete="off" title="쪽 번호를 입력하고 Enter" aria-label="쪽 번호 입력">
+      <span id="pageTotal">/ 0</span>
+    </div>
+    <button id="next" class="btn icon" title="다음 쪽 (→)" aria-label="다음 쪽"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+  </div>
+  <div class="group right">
+    <button id="hlBtn" class="btn icon toggle" title="형광펜 · 메모 (H)" aria-label="형광펜과 메모" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M14.5 4l5.5 5.5-8.5 8.5H7.5L6 16.5v-4z"/><path d="M3.5 21h17"/></svg></button>
+    <button id="bmBtn" class="btn icon toggle hide-s" title="책갈피 꽂기/빼기 (B)" aria-label="책갈피" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M7 3.5h10v17l-5-4-5 4z"/></svg></button>
+    <button id="lensBtn" class="btn icon toggle" title="돋보기 (Z) · 마우스 오른쪽 버튼을 누르고 있어도 켜집니다" aria-label="돋보기" aria-pressed="false"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5.5 5.5"/></svg></button>
+    <button id="zoomBtn" class="btn icon toggle hide-xs" title="쪽 확대 (Ctrl + / Ctrl −)" aria-label="쪽 확대" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="4" y="3" width="13" height="17" rx="1.5"/><circle cx="15.5" cy="15.5" r="4" class="fillbg"/><path d="M18.5 18.5l3 3M15.5 13.8v3.4M13.8 15.5h3.4"/></svg></button>
+    <button id="readBtn" class="btn icon toggle" title="소리 내어 읽기 (R)" aria-label="소리 내어 읽기" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg></button>
+    <span class="divider hide-s"></span>
+    <button id="mode1" class="btn icon toggle hide-s" title="한 쪽 보기" aria-label="한 쪽 보기" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="6" y="3.5" width="12" height="17" rx="1.2"/><path d="M9 8h6M9 11h6M9 14h4"/></svg></button>
+    <button id="mode2" class="btn icon toggle hide-s" title="두 쪽 펼침" aria-label="두 쪽 펼침" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 6.5C10 5 6.5 4.5 3 5v13.5c3.5-.5 7 0 9 1.5 2-1.5 5.5-2 9-1.5V5c-3.5-.5-7 0-9 1.5zM12 6.5V20"/></svg></button>
+    <span class="divider"></span>
+    <button id="setBtn" class="btn icon" title="설정 (종이 색 · 큰 화면 등)" aria-label="설정" aria-expanded="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M5.5 18.5l1.8-1.8M16.7 7.3l1.8-1.8"/></svg></button>
+    <button id="helpBtn" class="btn icon hide-s" title="사용법 (?)" aria-label="사용법"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5v.7"/><circle cx="12" cy="17" r=".7" class="dot"/></svg></button>
+    <button id="fs" class="btn icon" title="전체 화면 (F)" aria-label="전체 화면"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+  </div>
+</header>
+
+<main id="stage">
+  <div id="spine"></div>
+  <div class="sheet" id="sheetL"></div>
+  <div class="sheet" id="sheetR"></div>
+  <canvas id="gl" role="img" aria-label="PDF 페이지"></canvas>
+  <canvas id="ov" aria-hidden="true"></canvas>
+  <div id="notes"></div>
+  <div id="ribbon" hidden aria-hidden="true"></div>
+  <div id="lens" hidden><canvas id="lensCanvas"></canvas><canvas id="lensHl"></canvas><span id="lensZoom"></span></div>
+  <div id="lensCtl" hidden role="toolbar" aria-label="돋보기 조절">
+    <button data-a="prev" title="이전 쪽" aria-label="이전 쪽"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button data-a="next" title="다음 쪽" aria-label="다음 쪽"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+    <span class="sep"></span>
+    <span class="cap">글자</span>
+    <button data-a="s-" title="글자 작게 (- 또는 휠 아래)" aria-label="돋보기 글자 작게">가<small>−</small></button>
+    <button data-a="fit" title="한 줄이 꼭 맞는 크기로" aria-label="한 줄 맞춤">맞춤</button>
+    <button data-a="s+" title="글자 크게 (+ 또는 휠 위)" aria-label="돋보기 글자 크게">가<small>+</small></button>
+    <span class="sep"></span>
+    <span class="cap">줄</span>
+    <button data-a="l-" title="보이는 줄 줄이기 ([ 또는 Shift+휠)" aria-label="보이는 줄 줄이기">−</button>
+    <button data-a="l+" title="보이는 줄 늘리기 (] 또는 Shift+휠)" aria-label="보이는 줄 늘리기">+</button>
+    <span class="sep"></span>
+    <button data-a="x" title="돋보기 끄기 (Esc)" aria-label="돋보기 끄기"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+  <div id="annCtl" hidden role="toolbar" aria-label="형광펜과 메모 도구">
+    <button id="annGrip" title="막대 옮기기: 끌어서 왼쪽 · 위 · 오른쪽에 놓기 (누르면 차례로 옮겨짐)" aria-label="도구 막대 옮기기"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg></button>
+    <button data-tool="hl" title="형광펜: 글자 위를 끌기" aria-label="형광펜" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M14.5 4l5.5 5.5-8.5 8.5H7.5L6 16.5v-4z"/><path d="M3.5 21h17"/></svg><span>형광펜</span></button>
+    <button data-tool="ul" title="밑줄: 글자 위를 끌기" aria-label="밑줄" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M7 4v7a5 5 0 0 0 10 0V4M5 20.5h14"/></svg><span>밑줄</span></button>
+    <button data-tool="box" title="영역: 네모로 칠하기 (그림 · 스캔한 쪽)" aria-label="영역" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1" stroke-dasharray="3 2.5"/></svg><span>영역</span></button>
+    <button data-tool="memo" title="메모: 원하는 곳을 누르거나 글자 위를 끌기 (M)" aria-label="메모" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 4h16v11l-5 5H4z"/><path d="M8 9h8M8 13h5"/></svg><span>메모</span></button>
+    <span class="sep"></span>
+    <button data-color="y" class="dot-y" title="노랑" aria-label="노랑" aria-pressed="false"><i></i></button>
+    <button data-color="g" class="dot-g" title="초록" aria-label="초록" aria-pressed="false"><i></i></button>
+    <button data-color="p" class="dot-p" title="분홍" aria-label="분홍" aria-pressed="false"><i></i></button>
+    <button data-color="b" class="dot-b" title="파랑" aria-label="파랑" aria-pressed="false"><i></i></button>
+    <span class="sep"></span>
+    <button id="annUndo" title="되돌리기 (Ctrl+Z)" aria-label="되돌리기"><svg viewBox="0 0 24 24"><path d="M8 5L4 9l4 4"/><path d="M4 9h10a5.5 5.5 0 0 1 0 11h-4"/></svg></button>
+    <button id="annRedo" title="다시 하기 (Ctrl+Y)" aria-label="다시 하기"><svg viewBox="0 0 24 24"><path d="M16 5l4 4-4 4"/><path d="M20 9H10a5.5 5.5 0 0 0 0 11h4"/></svg></button>
+    <span class="sep"></span>
+    <button id="annListBtn" title="표시 목록과 저장" aria-label="표시 목록과 저장"><svg viewBox="0 0 24 24"><path d="M12 4v11M8 11l4 4 4-4M5 20h14"/></svg><span>목록·저장</span></button>
+    <button id="annClose" title="끝내기 (Esc)" aria-label="형광펜 끝내기"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+  <div id="annPop" hidden role="dialog" aria-label="표시 고치기">
+    <div class="row"><b id="annKind"></b>
+      <button data-color="y" class="dot-y" title="노랑" aria-label="노랑" aria-pressed="false"><i></i></button>
+      <button data-color="g" class="dot-g" title="초록" aria-label="초록" aria-pressed="false"><i></i></button>
+      <button data-color="p" class="dot-p" title="분홍" aria-label="분홍" aria-pressed="false"><i></i></button>
+      <button data-color="b" class="dot-b" title="파랑" aria-label="파랑" aria-pressed="false"><i></i></button>
+    </div>
+    <textarea id="annText" rows="4" maxlength="5000" placeholder="메모를 적으세요 (비워 두어도 됩니다)" aria-label="메모 내용"></textarea>
+    <div class="row"><button id="annDel" class="btn">지우기</button><button id="annOk" class="btn primary" title="Ctrl+Enter">확인</button></div>
+  </div>
+  <div id="zoomCtl" hidden role="toolbar" aria-label="쪽 확대 조절">
+    <button data-z="-" title="작게 (Ctrl −)" aria-label="축소"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button>
+    <span id="zoomPct">100%</span>
+    <button data-z="+" title="크게 (Ctrl +)" aria-label="확대"><svg viewBox="0 0 24 24"><path d="M6 12h12M12 6v12"/></svg></button>
+    <button data-z="fit" title="화면에 맞춤 (Ctrl 0)" aria-label="화면에 맞춤" class="txt">맞춤</button>
+  </div>
+
+  <div id="tts" hidden>
+    <button id="ttsPrev" class="btn icon" title="앞 문장 (,)" aria-label="앞 문장"><svg viewBox="0 0 24 24"><path d="M6 5v14M18 5l-9 7 9 7z"/></svg></button>
+    <button id="ttsPlay" class="btn icon" title="일시정지 / 계속 (R 또는 Space)" aria-label="일시정지 또는 계속"></button>
+    <button id="ttsNext" class="btn icon" title="다음 문장 (.)" aria-label="다음 문장"><svg viewBox="0 0 24 24"><path d="M18 5v14M6 5l9 7-9 7z"/></svg></button>
+    <button id="ttsStop" class="btn icon" title="읽기 끝내기" aria-label="읽기 끝내기"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg></button>
+    <div id="ttsText" aria-live="off"></div>
+    <select id="ttsRate" title="읽는 속도" aria-label="읽는 속도">
+      <option value="0.6">0.6×</option><option value="0.8">0.8×</option><option value="1" selected>1.0×</option><option value="1.2">1.2×</option><option value="1.4">1.4×</option><option value="1.7">1.7×</option>
+    </select>
+    <select id="ttsVoice" title="목소리" aria-label="목소리"></select>
+  </div>
+
+  <aside id="side" hidden aria-label="목차, 책갈피, 표시 목록">
+    <div class="tabs" role="tablist">
+      <button id="tabToc" role="tab" class="on" aria-selected="true">목차</button>
+      <button id="tabBm" role="tab" aria-selected="false">책갈피</button>
+      <button id="tabAnn" role="tab" aria-selected="false">표시</button>
+      <button id="sideClose" class="close" aria-label="닫기" title="닫기 (Esc)"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div id="tocList" class="list"></div>
+    <div id="bmList" class="list" hidden></div>
+    <div id="annList" class="list" hidden>
+      <div class="annsave">
+        <button id="savePdf" class="btn">PDF 사본으로 저장</button>
+        <button id="saveMarks" class="btn">표시 파일로 저장</button>
+        <button id="loadMarks" class="btn">불러오기</button>
+        <input type="file" id="marksFile" accept=".json,application/json" hidden>
+      </div>
+      <div id="annRows"></div>
+    </div>
+  </aside>
+
+  <div id="settings" hidden role="dialog" aria-label="설정">
+    <h2>종이 색</h2>
+    <div class="themes">
+      <button data-theme="paper" class="sw sw-paper">흰 종이</button>
+      <button data-theme="sepia" class="sw sw-sepia">세피아</button>
+      <button data-theme="night" class="sw sw-night">야간</button>
+      <button data-theme="contrast" class="sw sw-contrast">고대비</button>
+    </div>
+    <h2>화면 크기 (글자 · 버튼)</h2>
+    <div class="segrow" id="uiRow">
+      <button data-ui="1">보통</button><button data-ui="1.25">크게</button><button data-ui="1.5">아주 크게</button>
+    </div>
+    <h2>보기 방식</h2>
+    <div class="segrow" id="modeRow">
+      <button data-mode="auto">자동</button><button data-mode="single">한 쪽</button><button data-mode="double">두 쪽</button>
+    </div>
+    <h2>편의 기능</h2>
+    <label class="chk"><input type="checkbox" data-cfg="notes"> 쪽 옆에 메모 상자 보이기</label>
+    <label class="chk"><input type="checkbox" data-cfg="penOnly"> 펜으로만 칠하기 (손가락은 넘기기 · 확대)</label>
+    <label class="chk"><input type="checkbox" data-cfg="reduceMotion"> 움직임 줄이기 (넘김 효과 없이 바로 바뀜)</label>
+    <label class="chk"><input type="checkbox" data-cfg="slowClick"> 천천히 눌러도 되는 두 번 클릭</label>
+    <label class="chk"><input type="checkbox" data-cfg="rightToggle"> 오른쪽 클릭 한 번으로 돋보기 켜기/끄기</label>
+    <label class="chk"><input type="checkbox" data-cfg="lensFollow"> 읽어주는 문장을 돋보기가 따라가기</label>
+    <label class="chk"><input type="checkbox" data-cfg="keepBars"> 전체화면에서도 메뉴 늘 보이기</label>
+    <div class="setfoot"><button id="setHelp" class="btn">사용법 보기</button><button id="setClose" class="btn primary">닫기</button></div>
+    <p id="ver" hidden></p>
+  </div>
+
+  <div id="help" hidden role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+    <div class="card">
+      <button id="helpClose" class="close" aria-label="닫기" title="닫기 (Esc)"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <h2 id="helpTitle">사용법</h2>
+      <dl>
+        <dt>쪽 넘기기</dt><dd>페이지 바깥쪽을 잡고 끌기 · 클릭/톡 · ← → 키 · 휠 · Space</dd>
+        <dt>쪽 이동</dt><dd>위쪽 쪽 번호에 숫자를 넣고 Enter · 아래 막대 끌기 · Home / End</dd>
+        <dt>돋보기</dt><dd>🔍 버튼 또는 Z 키로 켜고 끄기 · 마우스 오른쪽 버튼을 누르는 동안 보기 · 오른쪽 버튼 두 번 = 고정 · 손가락으로 길게 누르기</dd>
+        <dt>돋보기 조절</dt><dd>휠 = 글자 크기 · Shift+휠 = 줄 수 · ↑ ↓ = 한 줄씩 이동 · 위 오른쪽 조절 막대</dd>
+        <dt>쪽 확대</dt><dd>확대 버튼 · Ctrl + / Ctrl − / Ctrl 0 · 두 손가락 벌리기 · 확대 중에는 끌어서 움직이기</dd>
+        <dt>읽어주기</dt><dd>스피커 버튼 또는 R · Space = 잠깐 멈춤 · 쉼표(,) 마침표(.) = 앞/다음 문장</dd>
+        <dt>형광펜</dt><dd>형광펜 버튼 또는 H 키를 켜고 글자 위를 끌기 · 밑줄 · 네모 영역 · 네 가지 색 · 십자 화살표 손잡이를 끌면 막대를 왼쪽·위·오른쪽으로 옮김 · Ctrl+Z = 되돌리기 · Esc = 끝내기</dd>
+        <dt>애플펜슬</dt><dd>형광펜을 켜고 펜으로 칠하면 손가락은 넘기기(쓸어 넘기기)와 확대에 쓰입니다 · 손바닥이 닿아도 괜찮습니다</dd>
+        <dt>메모</dt><dd>M 키를 누르고 원하는 곳을 누르거나 글자 위를 끌기 · 칠한 곳을 누르면 메모 쓰기, 색 바꾸기, 지우기</dd>
+        <dt>표시 저장</dt><dd>표시는 저절로 저장됩니다 · 목차 버튼의 [표시] 탭에서 PDF 사본이나 표시 파일로 저장</dd>
+        <dt>목차·책갈피</dt><dd>목차 버튼 또는 T · 책갈피 버튼 또는 B</dd>
+        <dt>전체 화면</dt><dd>F 키 또는 ⛶ 버튼 · 화면 위/아래 끝에 마우스 · 가운데 톡 = 메뉴</dd>
+        <dt>설정</dt><dd>⚙ 버튼: 종이 색(세피아·야간·고대비), 큰 화면, 움직임 줄이기 등</dd>
+        <dt>읽던 곳</dt><dd>책마다 마지막으로 본 쪽을 기억해 다음에 이어서 엽니다</dd>
+      </dl>
+    </div>
+  </div>
+
+  <div id="empty">
+    <div class="card">
+      <h1>책장 PDF 리더</h1>
+      <p>PDF를 열고, 종이 책처럼 페이지 모서리를 잡아 끌어 넘겨 보세요.</p>
+      <div class="actions">
+        <button class="btn primary big" id="openBtn2">PDF 파일 열기</button>
+        <input type="file" id="file2" accept="application/pdf,.pdf" hidden>
+        <button class="btn big" id="sampleBtn">샘플 책 열기</button>
+      </div>
+      <p class="hint">PDF 파일을 이 창으로 끌어다 놓아도 됩니다.</p>
+      <p class="hint" id="iosHint" hidden>Safari의 공유 버튼 → <b>홈 화면에 추가</b>를 하면 앱처럼 열리고 인터넷 없이도 볼 수 있습니다. 형광펜과 메모는 Safari와 홈 화면 앱에 따로 저장되니, 추가한 뒤에는 홈 화면 앱에서 쓰세요.</p>
+      <details class="help">
+        <summary>사용법 보기</summary>
+        <ul>
+          <li><b>넘기기</b> 페이지 바깥쪽을 잡고 끌기 · 클릭 · ← → 키</li>
+          <li><b>돋보기</b> 🔍 버튼 · Z 키 · 오른쪽 버튼 누르는 동안</li>
+          <li><b>쪽 확대</b> Ctrl + / Ctrl − · 두 손가락</li>
+          <li><b>형광펜·메모</b> 형광펜 버튼 · H 키 · M 키</li>
+          <li><b>읽어주기</b> 스피커 버튼 · R 키</li>
+          <li><b>설정</b> ⚙ 버튼: 종이 색 · 큰 화면</li>
+          <li><b>모든 키</b> ? 키 또는 ⓘ 버튼</li>
+        </ul>
+      </details>
+    </div>
+  </div>
+  <div id="loading" hidden><div class="spinner"></div><span id="loadingText">불러오는 중…</span></div>
+  <div id="toast" hidden role="status" aria-live="polite"><span id="toastMsg"></span><button id="toastAct" hidden></button></div>
+  <div id="upd" hidden role="status"><span id="updMsg"></span><button id="updGo" class="btn primary">새 버전으로</button><button id="updLater" class="btn">나중에</button></div>
+  <div id="live" class="sr" aria-live="polite"></div>
+</main>
+
+<footer id="foot">
+  <input type="range" id="scrub" min="1" max="1" value="1" aria-label="쪽 이동">
+  <span id="scrubTip" hidden></span>
+</footer>
+
+<script src="pdfmark.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

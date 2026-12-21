@@ -1,0 +1,23 @@
+# 개인 파일이 올라가지 않도록: 프로그램 파일만 허용
+/*
+!/index.html
+!/style.css
+!/app.js
+!/pdfmark.js
+!/sw.js
+!/manifest.webmanifest
+!/README.md
+!/.nojekyll
+!/.bookshelf-web
+!/.gitattributes
+!/.gitignore
+!/icons/
+!/lib/
+*.pdf
+*.표시.json
+*.jpg
+*.jpeg
+*.heic
+*.mp4
+*.mov
+*.zip
