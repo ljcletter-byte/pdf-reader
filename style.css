@@ -98,6 +98,7 @@ body.dark #stage { background:
 
 #ov { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 3; pointer-events: none; mix-blend-mode: multiply; }
 body.dark #ov { mix-blend-mode: screen; }
+#ink { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 3; pointer-events: none; }
 
 /* 종이 아래 책 더미: 바깥쪽 옆면(고운 줄) + 아래쪽 단면 + 여러 겹 그림자 */
 .sheet { position: absolute; z-index: 1; background: var(--paper); display: none; pointer-events: none; --stack: 0px; }
@@ -162,6 +163,7 @@ body.dark #lensHl { mix-blend-mode: screen; }
 
 /* ------------------------------------------------------------ 형광펜 · 메모 */
 #gl.mark { cursor: text; }
+#gl.pen { cursor: crosshair; }
 #gl.onmark { cursor: pointer; }
 #annCtl { position: absolute; top: 8px; left: 0; right: 0; margin: 0 auto; z-index: 8; zoom: var(--ui);
   display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px; width: fit-content; max-width: calc(100% - 12px);
@@ -174,9 +176,13 @@ body.dark #lensHl { mix-blend-mode: screen; }
 #annCtl button:disabled { opacity: .3; cursor: default; }
 #annCtl svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 #annCtl .sep { width: 1px; height: 24px; background: #3d332b; margin: 0 3px; }
-#stage button[data-color] { min-width: 38px; width: 38px; padding: 0; }
-#stage button[data-color] i { width: 22px; height: 22px; border-radius: 50%; border: 2px solid rgba(0,0,0,.35); background: var(--c); }
-#stage button[data-color].on i { box-shadow: 0 0 0 2px #17120f, 0 0 0 4px #fff; }
+#stage button[data-color], #annCtl button[data-ink], #annCtl button[data-w] { min-width: 38px; width: 38px; padding: 0; }
+#stage button[data-color] i, #annCtl button[data-ink] i { width: 22px; height: 22px; border-radius: 50%; border: 2px solid rgba(0,0,0,.35); background: var(--c); }
+#stage button[data-color].on i, #annCtl button[data-ink].on i { box-shadow: 0 0 0 2px #17120f, 0 0 0 4px #fff; }
+#annCtl button[data-ink] i { border-color: rgba(255,255,255,.4); }
+#annCtl button[data-w] i { width: var(--d); height: var(--d); border-radius: 50%; background: currentColor; }
+body:not(.ink-on) #annCtl button[data-ink], body:not(.ink-on) #annCtl button[data-w], body.ink-on #annCtl button[data-color] { display: none; }
+.ink-k { --c: #1c1c20; } .ink-b { --c: #2a62e0; } .ink-r { --c: #d62626; }
 .dot-y { --c: #ffe250; } .dot-g { --c: #a0ee8c; } .dot-p { --c: #ffa8cc; } .dot-b { --c: #96d2ff; }
 #annGrip { cursor: grab !important; touch-action: none; color: var(--muted) !important; }
 #annGrip:active { cursor: grabbing !important; }
@@ -372,6 +378,9 @@ body.xnarrow .hide-xs { display: none !important; }
 body.xnarrow #bar { gap: 4px; padding: 0 6px; }
 body.narrow #annCtl button span { display: none; }
 body.xnarrow #annCtl .sep { display: none; }
+#stage #annCtl.top button { flex: none; }
+body.xnarrow #stage #annCtl.top { gap: 2px; }
+body.xnarrow #stage #annCtl.top button { min-width: 36px; width: 36px; padding: 0; }
 /* 휴대폰 폭: 넘기기는 손가락으로 하므로 화살표 버튼은 숨김 */
 body.xnarrow #prev, body.xnarrow #next, body.xnarrow #pageTotal, body.xnarrow #bar .divider { display: none; }
 body.xnarrow.loaded #bar .left { min-width: max-content; }

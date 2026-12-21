@@ -70,6 +70,10 @@ function dict(b, p) {
 }
 const refOf = (s) => { const m = s && /^(\d+)\s+(\d+)\s+R$/.exec(s.trim()); return m ? +m[1] : 0; };
 
+async function deflate(data) {       // 줄일 수 없는 브라우저에서는 null → 그대로 넣음
+  if (typeof CompressionStream === 'undefined') return null;
+  try { return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer()); } catch (_) { return null; }
+}
 async function inflate(data) {
   const out = [];
   const ds = new DecompressionStream('deflate');
@@ -263,7 +267,7 @@ function pdfDate(ms) {
   return `(D:${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}${o < 0 ? '-' : '+'}${z(Math.floor(a / 60))}'${z(a % 60)}')`;
 }
 
-/* pages: [{ ref:{num,gen}, marks:[{ id, kind:'hl'|'ul'|'memo', color:[r,g,b], quads:[[왼위,오위,왼아래,오아래]…], pin:[x,y], note, time }] }]
+/* pages: [{ ref:{num,gen}, marks:[{ id, kind:'hl'|'ul'|'memo'|'ink', color:[r,g,b], strokes:[[[x,y,굵기]…]…](ink), quads:[[왼위,오위,왼아래,오아래]…], pin:[x,y], note, time }] }]
  * payload: 다시 열 때 쓸 표시 원본(JSON 으로 저장) */
 async function build(src, pages, payload) {
   const doc = await new Doc(src).open();
@@ -285,6 +289,27 @@ async function build(src, pages, payload) {
         const art = `q ${rgb(m.color)} rg 0.35 0.3 0.2 RG 1 w 1 1 18 18 re B 0.8 w 4.5 14 m 15.5 14 l 4.5 10 m 15.5 10 l 4.5 6 m 11 6 l S Q`;
         stream(ap, '/Type/XObject/Subtype/Form/BBox[0 0 20 20]/Resources<<>>', bytesOf(art));
         obj(an, 0, `<<${common}/Subtype/Text/Name/Comment/F 28/Rect[${r}]>>`);
+      } else if (m.kind === 'ink') {
+        const f2 = (v) => String(+v.toFixed(2)), P2 = (p) => f2(p[0]) + ' ' + f2(p[1]);
+        let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, was = '';
+        const art = [`1 J 1 j ${rgb(m.color)} RG`];
+        for (const s of m.strokes) {
+          let open = false;
+          for (let i = 0; i < s.length; i++) {
+            const [x, y, w] = s[i], a = s[Math.max(0, i - 1)];
+            x0 = Math.min(x0, x - w); y0 = Math.min(y0, y - w); x1 = Math.max(x1, x + w); y1 = Math.max(y1, y + w);
+            if (!i && s.length > 1) continue;
+            const wd = f2(Math.max(0.12, Math.round((w + a[2]) / 2 / 0.12) * 0.12));     // 굵기가 달라지는 곳에서만 선을 끊음
+            if (wd !== was || !open) { if (open) art.push('S'); if (wd !== was) art.push(wd + ' w'); art.push(P2(a) + ' m'); was = wd; open = true; }
+            art.push(P2(s[i]) + ' l');
+          }
+          art.push('S');
+        }
+        const r = [x0, y0, x1, y1].map(num).join(' '), plain = bytesOf(art.join('\n')), z = await deflate(plain);
+        stream(ap, `/Type/XObject/Subtype/Form/BBox[${r}]/Resources<<>>${z ? '/Filter/FlateDecode' : ''}`, z || plain);
+        // 모양은 위의 그림이 정하고, InkList 는 다른 프로그램이 획으로 알아보도록 성기게 적음
+        const thin = (s) => (s.length > 1 ? s.filter((_, i) => i % 3 === 0 || i === s.length - 1) : [s[0], s[0]]);
+        obj(an, 0, `<<${common}/Subtype/Ink/F 4/Rect[${r}]/BS<</W ${num(m.width)}/S/S>>/InkList[${m.strokes.map((s) => '[' + thin(s).map(P2).join(' ') + ']').join('')}]>>`);
       } else {
         const xs = m.quads.flat().map((p) => p[0]), ys = m.quads.flat().map((p) => p[1]);
         const pad = m.kind === 'ul' ? 2 : 0;

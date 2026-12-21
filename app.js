@@ -153,6 +153,8 @@ vec3 tone(vec4 t, vec2 q) {
       // 밝게 보이는 색(노랑)일수록 옅게 얹어 글자가 또렷하게
       m = uDark > 0.5 ? m + hue * (0.5 - 0.32 * dot(hue, vec3(0.299, 0.587, 0.114))) * hi : m * (c / hi);
       o = mix(o, clamp(m, 0.0, 1.0), k);
+      // 색 손글씨(알파 0.6): 색을 그대로, 어두운 종이에서는 밝게
+      o = mix(o, uDark > 0.5 ? mix(c, vec3(1.0), 0.5) : c * uTone, clamp((0.88 - t.a) / 0.24, 0.0, 1.0));
     }
     c = o;
   }
@@ -522,12 +524,17 @@ async function renderPage(num) {
     const page = await doc.getPage(num);
     if (id !== S.docId || key !== S.texKey) return;
     rc.width = tw; rc.height = th;
-    await renderInto(page, rc);
-    if (id !== S.docId || glLost) return;
+    if (e.base && e.baseKey === key) rc.getContext('2d').drawImage(e.base, 0, 0);
+    else {
+      await renderInto(page, rc);
+      if (id !== S.docId || glLost) return;
+      keepBase(num, e, key);
+    }
     const ver = annVer(num);
+    const baked = new Set(marksOn(num).filter((m) => !erased(m)).map((m) => m.id));
     paintMarks(rc.getContext('2d'), num, tw, th);
     if (!e.tex) e.tex = makeTex(rc); else uploadTex(e.tex, rc);
-    e.ver = ver; e.baked = new Set(marksOn(num).map((m) => m.id));
+    e.ver = ver; e.baked = baked;
     e.key = key; e.bytes = tw * th * 4 * (GL2 ? 1.34 : 1);
     requestDraw();
   } catch (err) {
@@ -535,6 +542,16 @@ async function renderPage(num) {
   } finally {
     e.pending = false;
   }
+}
+// 필기하는 동안에는 표시 없는 쪽 그림을 남겨 두어, PDF 를 다시 그리지 않고 획만 빠르게 합친다
+function freeBase(e) { if (e.base) { e.base.width = 0; e.base = null; } }
+function keepBase(num, e, key) {
+  const vis = visiblePages();
+  for (const [n, x] of cache) if (x.base && (n === num || !isInk(ANN.tool) || !vis.includes(n))) freeBase(x);
+  if (!isInk(ANN.tool) || !vis.includes(num) || rc.width * rc.height > (IS_IOS ? 7e6 : 14e6)) return;
+  const c = document.createElement('canvas'); c.width = rc.width; c.height = rc.height;
+  const cx = c.getContext('2d'); if (!cx) return;
+  cx.drawImage(rc, 0, 0); e.base = c; e.baseKey = key;
 }
 // 페이지를 캔버스 크기에 맞춰(여백은 흰색) 그린다
 async function renderInto(page, cv) {
@@ -556,12 +573,13 @@ function evict() {
   for (const [n, e] of list) {
     if ((total <= TEX_BUDGET * 0.8 && cache.size <= 30) || Math.abs(n - f) <= 1) break;
     if (e.tex) gl.deleteTexture(e.tex);
+    freeBase(e);
     total -= e.bytes || 0;
     cache.delete(n);
   }
 }
 function clearCache() {
-  for (const e of cache.values()) if (e.tex) gl.deleteTexture(e.tex);
+  for (const e of cache.values()) { if (e.tex) gl.deleteTexture(e.tex); freeBase(e); }
   cache.clear(); want.clear();
 }
 
@@ -578,6 +596,7 @@ function layout() {
   canvas.width = Math.round(S.cw * S.dpr);
   canvas.height = Math.round(S.ch * S.dpr);
   ov.width = canvas.width; ov.height = canvas.height;
+  inkCv.width = canvas.width; inkCv.height = canvas.height; inkKey = '';
 
   const auto = S.cw > S.ch * 1.05 && S.cw > 640 ? 'double' : 'single';
   setMode(S.userMode || auto, true);
@@ -765,6 +784,7 @@ function draw() {
   }
   updateSheets();
   drawOverlay();
+  drawInk();
   drawLens();
   updateNotes();
   if (ANN.edit) placePop();
@@ -820,6 +840,7 @@ function finishNow() {
 
 function newTurn(dir, kind, gy) {
   const g = { x: S.W, y: gy };
+  ANN.at = 0;        // 방금 쓴 것도 종이와 함께 넘어가도록 바로 합침
   return { dir, kind, pages: turnPages(dir), g, p: { x: g.x, y: g.y } };
 }
 
@@ -905,7 +926,7 @@ function cancelPress() {
     ptr = null;
   }
   if (lens.holding) { lens.holding = false; lens.show = lens.latched; }
-  ANN.drag = null;
+  dropDrag();
   canvas.classList.remove('grabbing', 'panning');
 }
 function penDown(e) {
@@ -917,7 +938,7 @@ function penDown(e) {
   }
   if (ANN.tool && CFG.penOnly === null) {
     CFG.penOnly = true; saveCfg(); syncSettings();
-    toast('이제 펜으로 칠하고, 손가락으로는 넘기거나 확대합니다 (설정에서 바꿀 수 있습니다)', 6000);
+    toast('이제 펜으로 쓰거나 칠하고, 손가락으로는 넘기거나 확대합니다 (설정에서 바꿀 수 있습니다)', 6000);
   }
 }
 for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, (e) => {
@@ -934,7 +955,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (isPen(e)) penDown(e);
   // 마우스 오른쪽 버튼 = 돋보기
   if (!isTouch(e) && e.button === 2) { lensRightDown(e); return; }
-  if (e.button > 0) return;
+  if (e.button > 0 && !(e.button === 5 && isInk(ANN.tool))) return;   // 5 = 펜 뒤쪽 지우개
   if (glide && glide.kind === 'pan') stopGlide();   // 잡으면 그 자리에 멈춤
   if (isFinger(e)) {
     touches.set(e.pointerId, stageXY(e));
@@ -1197,6 +1218,8 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'b' || k === 'B') toggleBookmark();
   else if (k === 't' || k === 'T') toggleSide();
   else if (k === 'h' || k === 'H') setTool(ANN.tool ? null : 'hl');
+  else if (k === 'p' || k === 'P') setTool(ANN.tool === 'pen' ? null : 'pen');
+  else if (k === 'e' || k === 'E') setTool(ANN.tool === 'er' ? 'pen' : 'er');
   else if (k === 'm' || k === 'M') setTool(ANN.tool === 'memo' ? null : 'memo');
   else if (k === ',') sentenceStep(-1);
   else if (k === '.') sentenceStep(1);
@@ -1665,6 +1688,7 @@ async function openPdf(data, name, size) {
     textCache.clear(); textData.clear(); clearHi();
     const p1 = await doc.getPage(1);
     const vp = p1.getViewport({ scale: 1 });
+    const fp = (doc.fingerprints && doc.fingerprints[0]) || name || '', saved = await Marks.load(annKey(fp, bytes, doc.numPages));
     if (S.pdf) S.pdf.destroy();
     clearCache();
     S.docId++;
@@ -1680,7 +1704,7 @@ async function openPdf(data, name, size) {
     $('#docTitle').textContent = name || '';
     $('#empty').hidden = true;
     document.body.classList.add('loaded');
-    annLoad((doc.fingerprints && doc.fingerprints[0]) || name || '', bytes);
+    annLoad(fp, bytes, saved);
     if (packed && packed.payload && Array.isArray(packed.payload.marks)) {
       const ops = mergeMarks(packed.payload.marks);
       if (ops.length) annDo(ops, true);
@@ -2327,7 +2351,7 @@ $('#ttsVoice').addEventListener('change', (e) => {
 window.addEventListener('beforeunload', () => synth && synth.cancel());
 
 /* ------------------------------------------------ 형광펜 · 밑줄 · 메모 ---
- * 표시 하나 = { id, p:쪽, t:'hl'|'ul'|'box'|'memo', c:'y'|'g'|'p'|'b', r:[[u0,v0,u1,v1]…], x,y(메모 핀), q:칠한 글, n:메모, d:만든 때, m:고친 때 }
+ * 표시 하나 = { id, p:쪽, t:'hl'|'ul'|'box'|'memo'|'ink'(손글씨: 아래 따로 설명), c:'y'|'g'|'p'|'b', r:[[u0,v0,u1,v1]…], x,y(메모 핀), q:칠한 글, n:메모, d:만든 때, m:고친 때 }
  * 좌표는 글자 정보(textData)와 같은 0..1 비율. 종이 텍스처에 직접 칠하므로(paintMarks) 넘길 때도 종이와 함께 말린다.
  * 새로 칠한 표시는 텍스처가 다시 그려질 때까지 위에 겹친 캔버스(#ov)에 먼저 보인다. */
 const COLORS = {
@@ -2336,26 +2360,127 @@ const COLORS = {
   p: { name: '분홍', hl: [255, 168, 204], ul: [222, 50, 130], scr: 'rgba(125,20,72,.95)' },
   b: { name: '파랑', hl: [150, 210, 255], ul: [30, 110, 215], scr: 'rgba(10,70,135,.95)' },
 };
-const KINDS = { hl: '형광펜', ul: '밑줄', box: '영역', memo: '메모' };
+const KINDS = { hl: '형광펜', ul: '밑줄', box: '영역', memo: '메모', ink: '손글씨' };
 const css = (c) => `rgb(${c.join(',')})`;
 const ANN = { list: [], key: '', fp: '', tool: null, color: COLORS[localStorage.getItem('reader.annColor')] ? localStorage.getItem('reader.annColor') : 'y',
+  ink: ['k', 'b', 'r'].includes(localStorage.getItem('reader.inkColor')) ? localStorage.getItem('reader.inkColor') : 'k',
+  inkW: +localStorage.getItem('reader.inkW') || 0.0028, last: localStorage.getItem('reader.annTool') || 'hl',
   drag: null, edit: null, undo: [], redo: [], ver: new Map(), rev: 0, at: 0, timer: 0, reserve: 0, hinted: false, full: false };
 const annCtl = $('#annCtl'), annPop = $('#annPop'), annText = $('#annText'), notesEl = $('#notes');
 const markOf = (id) => ANN.list.find((m) => m.id === id);
 const marksOn = (n) => ANN.list.filter((m) => m.p === n);
-const topOf = (m) => (m.t === 'memo' ? m.y : Math.min(...m.r.map((r) => r[1])));
+const topOf = (m) => (m.t === 'memo' ? m.y : m.t === 'ink' ? 0 : Math.min(...m.r.map((r) => r[1])));
 const byPos = (a, b) => a.p - b.p || topOf(a) - topOf(b);
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const annDark = () => (THEMES[CFG.theme] || THEMES.paper).dark;
 
-/* 저장: 바뀔 때마다 바로 */
-function annSave() {
+/* 표시 보관함(IndexedDB): 쪽마다 한 묶음 { k:책, p:쪽, marks:[…] }.
+ * 손글씨는 양이 많아 localStorage(약 5MB, 같은 주소의 다른 앱과 나눠 씀)에 담을 수 없다.
+ * 쓰는 도중 창이 닫힐 때를 대비해, 아직 못 쓴 묶음은 잠깐 localStorage(reader.annWal:…)에 적어 두었다가 다음에 옮긴다. */
+const Marks = (() => {
+  let dbp = null, running = null, writing = [];
+  const pend = new Map(), WAL = 'reader.annWal:', mine = WAL + newId();
+  const open = () => dbp || (dbp = new Promise((res) => {
+    let t = 0;
+    const end = (db) => { clearTimeout(t); res(db); };
+    try {
+      const q = indexedDB.open('bookshelf-marks', 1);
+      t = setTimeout(() => end(null), 5000);
+      q.onupgradeneeded = () => q.result.createObjectStore('pages', { keyPath: ['k', 'p'] });
+      q.onsuccess = () => { const db = q.result; db.onversionchange = () => { db.close(); dbp = null; }; db.onclose = () => { dbp = null; }; end(db); };
+      q.onerror = () => end(null);
+    } catch (_) { end(null); }
+  }));
+  // 아이패드는 뒤로 보낸 사이 연결이 끊기는 일이 있어 한 번 다시 열어 봄
+  async function tx(mode, fn) {
+    for (let i = 0; ; i++) {
+      const db = await open();
+      if (!db) { dbp = null; api.down = true; throw new Error('no db'); }
+      try {
+        const out = await new Promise((res, rej) => {
+          const t = db.transaction('pages', mode), q = fn(t.objectStore('pages'));
+          t.oncomplete = () => res(q && q.result);
+          t.onabort = t.onerror = () => rej(t.error || new Error('abort'));
+        });
+        api.down = false;
+        return out;
+      } catch (err) {
+        if (i || (err && err.name === 'QuotaExceededError')) throw err;
+        try { db.close(); } catch (_) { /* 이미 끊김 */ }
+        dbp = null;
+      }
+    }
+  }
+  const write = (st, r) => { if (r.marks.length) st.put(r); else st.delete([r.k, r.p]); };
+  async function run() {
+    let ok = true;
+    while (pend.size && ok) {
+      writing = [...pend.entries()]; pend.clear();
+      try {
+        await tx('readwrite', (st) => { for (const [, r] of writing) write(st, r); });
+        const by = {};
+        for (const [, r] of writing) (by[r.k] = by[r.k] || []).push(r.p);
+        for (const k of Object.keys(by)) try { localStorage.setItem('reader.annPing', JSON.stringify({ k, p: by[k], t: newId() })); } catch (_) { /* 다른 탭 알림일 뿐 */ }
+      } catch (err) {
+        ok = false; console.warn('marks save failed', err);
+        for (const [id, r] of writing) if (!pend.has(id)) pend.set(id, r);     // 다음에 다시 시도
+      }
+      writing = [];
+    }
+    running = null;
+    if (ok) try { localStorage.removeItem(mine); } catch (_) { /* 무시 */ }
+    api.onresult(ok);
+    return ok;
+  }
+  const flush = () => running || (pend.size ? (running = run()) : Promise.resolve(true));
+  async function recover() {
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(WAL) && k !== mine) keys.push(k); }
+    for (const k of keys) {
+      let a = null;
+      try { a = JSON.parse(localStorage.getItem(k)); } catch (_) { /* 깨진 기록은 버림 */ }
+      if (Array.isArray(a)) await tx('readwrite', (st) => { for (const r of a) if (r && typeof r.k === 'string' && r.p > 0 && Array.isArray(r.marks)) write(st, r); });
+      localStorage.removeItem(k);
+    }
+  }
+  const api = {
+    down: false, onresult() {},
+    put(k, p, marks) { pend.set(k + '\n' + p, { k, p, marks }); flush(); },
+    flush,
+    async load(k) {
+      await flush();
+      try {
+        await recover();
+        return (await tx('readonly', (st) => st.getAll(IDBKeyRange.bound([k, 0], [k, 1e9])))).flatMap((r) => r.marks);
+      } catch (err) { console.warn('marks load failed', err); api.down = true; return []; }
+    },
+    guard() {
+      const a = [...new Map([...writing, ...pend]).values()];
+      if (a.length) try { localStorage.setItem(mine, JSON.stringify(a)); } catch (_) { /* 자리가 없으면 어쩔 수 없음 */ }
+    },
+  };
+  window.addEventListener('beforeunload', () => api.guard());
+  return api;
+})();
+Marks.onresult = (ok) => {
+  if (ok) { ANN.full = false; return; }
+  if (Marks.down) { saveOld(); return; }
+  if (!ANN.full) toast('저장 공간이 부족해 표시를 저장하지 못했습니다. 목록에서 "표시 파일로 저장"을 눌러 주세요.', 8000);
+  ANN.full = true;
+};
+/* 저장: 바뀔 때마다 바로, 바뀐 쪽만 */
+function annSave(pages) {
   if (!ANN.key) return;
+  if (WEB_VER && !ANN.kept && navigator.storage && navigator.storage.persist) { ANN.kept = true; navigator.storage.persist().catch(() => {}); }   // 브라우저가 임의로 지우지 않게 부탁
+  if (Marks.down) saveOld();
+  else for (const p of pages) Marks.put(ANN.key, p, marksOn(p));
+}
+// 보관함을 쓸 수 없는 브라우저: 예전처럼 localStorage 에 (다음에 보관함이 열리면 옮겨짐)
+function saveOld() {
   try {
     if (ANN.list.length) localStorage.setItem(ANN.key, JSON.stringify(ANN.list));
     else localStorage.removeItem(ANN.key);
     ANN.full = false;
-    if (WEB_VER && !ANN.kept && navigator.storage && navigator.storage.persist) { ANN.kept = true; navigator.storage.persist().catch(() => {}); }   // 브라우저가 임의로 지우지 않게 부탁
   } catch (_) {
     if (!ANN.full) toast('브라우저 저장 공간이 부족해 표시를 저장하지 못했습니다. 목록에서 "표시 파일로 저장"을 눌러 주세요.', 8000);
     ANN.full = true;
@@ -2364,37 +2489,66 @@ function annSave() {
 // 다른 곳에서 온 표시(파일·저장소)는 형식을 확인하고 받아들임
 function cleanMark(m) {
   if (!m || typeof m !== 'object' || !Object.hasOwn(KINDS, m.t)) return null;
+  const set = m.t === 'ink' ? INKS : COLORS;
   const f = (v) => (Number.isFinite(v) ? clamp(v) : null);
-  const o = { id: String(m.id || newId()).slice(0, 40), p: Math.round(m.p), t: m.t, c: Object.hasOwn(COLORS, m.c) ? m.c : 'y',
+  const o = { id: String(m.id || newId()).slice(0, 40), p: Math.round(m.p), t: m.t, c: Object.hasOwn(set, m.c) ? m.c : Object.keys(set)[0],
     n: String(m.n || '').slice(0, 5000), q: String(m.q || '').slice(0, 1000), d: +m.d || Date.now(), m: +m.m || +m.d || Date.now() };
   if (!(o.p >= 1 && o.p <= S.n)) return null;
   if (m.t === 'memo') { o.x = f(m.x); o.y = f(m.y); return o.x == null || o.y == null ? null : o; }
+  if (m.t === 'ink') {
+    const s = Array.isArray(m.s) ? m.s.slice(0, INK_MAX + 6) : [];
+    if (!s.length || s.length % 3 || !s.every(Number.isFinite)) return null;
+    o.w = Number.isFinite(m.w) ? clamp(m.w, 0.0004, 0.03) : INK_W[1];
+    o.s = s.map((v, i) => Math.round(i % 3 === 2 ? clamp(v, 10, 300) : clamp(v, 0, IQ)));
+    return o;
+  }
   o.r = (Array.isArray(m.r) ? m.r : []).slice(0, 400).map((r) => (Array.isArray(r) ? r.slice(0, 4).map(f) : []))
     .filter((r) => r.length === 4 && !r.includes(null) && r[2] > r[0] && r[3] > r[1]);
   return o.r.length ? o : null;
 }
-function readStore() {
-  try { return JSON.parse(localStorage.getItem(ANN.key) || '[]').map(cleanMark).filter(Boolean); } catch (_) { return []; }
-}
-function annLoad(fp, size) {
-  ANN.key = `reader.ann:${fp}|${size || 0}|${S.n}`;
+const annKey = (fp, size, n) => `reader.ann:${fp}|${size || 0}|${n}`;
+const cleanAll = (a) => a.map(cleanMark).filter(Boolean);
+function annLoad(fp, size, saved) {
+  ANN.key = annKey(fp, size, S.n);
   ANN.fp = fp; ANN.undo = []; ANN.redo = []; ANN.ver.clear(); ANN.drag = null;
-  ANN.list = readStore();
-  annChanged(null, true);
+  ANN.list = cleanAll(saved);
+  // 예전 판(또는 보관함을 못 쓰던 때)이 localStorage 에 남긴 표시를 옮김. 옮겨진 것을 확인한 뒤에만 지움
+  let old = [];
+  try { old = JSON.parse(localStorage.getItem(ANN.key) || '[]'); } catch (_) { /* 깨진 기록 */ }
+  if (!Array.isArray(old)) old = [];
+  const ops = mergeMarks(old);
+  if (ops.length) annDo(ops, true); else annChanged(null, true);
+  if (old.length && !Marks.down) moveOld(ANN.key, cleanAll(old).map((m) => m.id));
+}
+async function moveOld(key, ids) {
+  if (!(await Marks.flush())) return;
+  const have = new Set((await Marks.load(key)).map((m) => m.id));
+  if (!Marks.down && ids.every((id) => have.has(id))) localStorage.removeItem(key);
 }
 // 다른 탭에서 같은 책을 고쳤을 때
-window.addEventListener('storage', (e) => {
-  if (!ANN.key || e.key !== ANN.key || ANN.edit) return;
+window.addEventListener('storage', (e) => { if (e.key === 'reader.annPing' && e.newValue) annSync(e.newValue); });
+async function annSync(ping) {
+  let j = null;
+  try { j = JSON.parse(ping); } catch (_) { return; }
+  if (!j || j.k !== ANN.key) return;
+  const busy = () => ANN.edit || ANN.drag, later = () => setTimeout(() => annSync(ping), 700);
+  if (busy()) { later(); return; }
+  const got = await Marks.load(j.k);
+  if (j.k !== ANN.key || Marks.down) return;
+  if (busy()) { later(); return; }
   const pages = new Set(ANN.list.map((m) => m.p));
-  ANN.list = readStore(); ANN.undo = []; ANN.redo = [];
+  ANN.list = cleanAll(got); ANN.undo = []; ANN.redo = [];
   for (const m of ANN.list) pages.add(m.p);
   annChanged(pages, true);
-});
+}
 
 const bumpPage = (p) => ANN.ver.set(p, (ANN.ver.get(p) || 0) + 1);
 const annVer = (p) => ANN.ver.get(p) || 0;
 // 텍스처를 다시 그릴 때인지: 연달아 칠하는 동안에는 잠깐 미룸 (느린 쪽에서 끊기지 않도록)
-function annStale(n, e) { return (e.ver || 0) !== annVer(n) && performance.now() >= ANN.at; }
+function annStale(n, e) {
+  if (ANN.drag && ANN.drag.kind === 'ink') return false;      // 쓰는 도중에는 합치지 않음 (끊김 방지)
+  return (e.ver || 0) !== annVer(n) && performance.now() >= ANN.at;
+}
 function annChanged(pages, soon) {
   ANN.rev++;
   for (const p of pages || []) bumpPage(p);
@@ -2407,15 +2561,15 @@ function annChanged(pages, soon) {
 /* 바꾸기(되돌리기 가능): ops = [{ id, a:이전, b:이후 }] */
 function annDo(ops, keep) {
   const pages = new Set(); let soon = false;
+  const all = new Map(ANN.list.map((m) => [m.id, m]));        // 획이 수천 개여도 느려지지 않게
   for (const { id, a, b } of ops) {
-    const i = ANN.list.findIndex((m) => m.id === id);
-    if (b) { const c = JSON.parse(JSON.stringify(b)); if (i >= 0) ANN.list[i] = c; else ANN.list.push(c); }
-    else if (i >= 0) ANN.list.splice(i, 1);
+    if (b) all.set(id, JSON.parse(JSON.stringify(b))); else all.delete(id);
     if (a) { pages.add(a.p); soon = true; }
     if (b) pages.add(b.p);
   }
+  ANN.list = [...all.values()];
   if (!keep) { ANN.undo.push(JSON.parse(JSON.stringify(ops))); if (ANN.undo.length > 200) ANN.undo.shift(); ANN.redo = []; }
-  annSave(); annChanged(pages, soon);
+  annSave(pages); annChanged(pages, soon);
 }
 const invert = (ops) => ops.map(({ id, a, b }) => ({ id, a: b, b: a })).reverse();
 function annUndo(redo) {
@@ -2438,15 +2592,17 @@ function annDelete(id) {
 /* 종이에 칠하기: 텍스처 캔버스(크기 w×h)에 곱하기로 칠하고,
  * 어두운 종이에서도 색이 살도록 칠한 자리를 알파값으로 표시해 둔다 (셰이더 tone 참고) */
 function paintMarks(ctx, n, w, h) {
-  const ms = marksOn(n).filter((m) => m.t !== 'memo');
-  if (!ms.length) return;
-  const each = (m) => { for (const r of markRects(m)) ctx.fillRect(r[0], r[1], r[2] - r[0], r[3] - r[1]); };
-  ctx.save(); ctx.setTransform(w, 0, 0, h, 0, 0);
-  ctx.globalCompositeOperation = 'multiply';
-  for (const m of ms) { ctx.fillStyle = css(markColor(m)); each(m); }
-  ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = 'rgba(0,0,0,.07)';
-  for (const m of ms) each(m);
-  ctx.restore();
+  const on = marksOn(n), ms = on.filter((m) => m.t !== 'memo' && m.t !== 'ink'), ink = on.filter((m) => m.t === 'ink' && !erased(m));
+  if (ms.length) {
+    const each = (m) => { for (const r of markRects(m)) ctx.fillRect(r[0], r[1], r[2] - r[0], r[3] - r[1]); };
+    ctx.save(); ctx.setTransform(w, 0, 0, h, 0, 0);
+    ctx.globalCompositeOperation = 'multiply';
+    for (const m of ms) { ctx.fillStyle = css(markColor(m)); each(m); }
+    ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = 'rgba(0,0,0,.07)';
+    for (const m of ms) each(m);
+    ctx.restore();
+  }
+  if (ink.length) paintInk(ctx, ink, w, h);
 }
 const markColor = (m) => (m.t === 'ul' ? COLORS[m.c].ul : COLORS[m.c].hl);
 // 밑줄은 글줄 아래쪽의 가는 네모
@@ -2460,7 +2616,7 @@ function drawMarks(c, toScreen, all) {
   const v = view(), dark = annDark();
   const list = ANN.drag && ANN.drag.mark ? [...ANN.list, ANN.drag.mark] : ANN.list;
   for (const m of list) {
-    if (m.t === 'memo' || (m.p !== v.left && m.p !== v.right)) continue;
+    if (m.t === 'memo' || m.t === 'ink' || (m.p !== v.left && m.p !== v.right)) continue;
     const e = cache.get(m.p);
     if (!all && e && e.tex && e.baked && e.baked.has(m.id)) continue;
     const x0 = m.p === v.right ? 0 : -S.W;
@@ -2470,6 +2626,207 @@ function drawMarks(c, toScreen, all) {
       c.fillRect(ax, ay, bx - ax, by - ay);
     }
   }
+  if (!all) return;        // 화면의 손글씨는 drawInk 가 맡음. 여기는 돋보기
+  for (const [p, x0] of [[v.left, -S.W], [v.right, 0]]) {
+    const ink = p ? marksOn(p).filter((m) => m.t === 'ink' && !erased(m)) : [];
+    if (!ink.length) continue;
+    c.save(); inkSpace(c, toScreen, x0);
+    for (const m of ink) { c.fillStyle = inkCss(m.c); c.fill(inkPath(m)); }
+    c.restore();
+  }
+}
+
+/* ---- 손글씨 -----------------------------------------------------------
+ * 획 하나 = { t:'ink', c:색, w:굵기(쪽 폭에 대한 비율), s:[u,v,f, u,v,f, …] }  u,v = 0..20000, f = 필압에 따른 굵기(%)
+ * 쓰는 동안에는 가벼운 층(#ink)에 새로 생긴 부분만 덧그리고, 손을 멈추면 종이(텍스처)에 합친다. */
+const INKS = { k: { name: '검정', c: [28, 28, 32] }, b: { name: '파랑', c: [24, 78, 205] }, r: { name: '빨강', c: [214, 38, 38] } };
+const INK_W = [0.0016, 0.0028, 0.0052], IQ = 20000, IU = 1000, INK_MAX = 6000;
+const isInk = (t) => t === 'pen' || t === 'er';
+const inkCv = $('#ink'), ictx = inkCv.getContext('2d');
+const erased = (m) => !!(ANN.drag && ANN.drag.gone && ANN.drag.gone.has(m.id));
+// 화면 위에 바로 그릴 때의 색 (종이에 합친 뒤의 색은 셰이더 tone 이 정함)
+function inkCss(c) {
+  const th = THEMES[CFG.theme] || THEMES.paper;
+  if (c === 'k') return th.map ? css(th.ink.map((x) => Math.round(x * 255))) : css(INKS.k.c);
+  return css(th.dark ? INKS[c].c.map((x) => Math.round((x + 255) / 2)) : INKS[c].c);
+}
+// 점들을 부드러운 곡선으로 잇고 촘촘한 점 [x, y, 반지름] 으로 (쪽 폭 = 1000)
+const inkPt = (s, i, w) => [s[i * 3] / IQ * IU, s[i * 3 + 1] / IQ * IU / S.aspect, w * IU / 2 * s[i * 3 + 2] / 100];
+const inkMid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+function inkQuad(out, a, c, b) {
+  const n = clamp(Math.ceil(Math.sqrt(Math.hypot(a[0] - 2 * c[0] + b[0], a[1] - 2 * c[1] + b[1]) / 0.2)), 1, 12);
+  for (let i = 1; i <= n; i++) { const t = i / n, k = 1 - t; out.push([0, 1, 2].map((j) => k * k * a[j] + 2 * k * t * c[j] + t * t * b[j])); }
+}
+function inkCurve(s, w) {
+  const n = s.length / 3, out = [inkPt(s, 0, w)];
+  let a = out[0];
+  for (let i = 1; i < n - 1; i++) { const c = inkPt(s, i, w), b = inkMid(c, inkPt(s, i + 1, w)); inkQuad(out, a, c, b); a = b; }
+  if (n > 1) out.push(inkPt(s, n - 1, w));
+  return out;
+}
+// 촘촘한 점들의 겉모양. 모든 조각의 도는 방향을 같게 해 겹친 곳에 구멍이 나지 않게 함
+function inkOutline(q) {
+  const P = new Path2D();
+  const dot = (p) => { P.moveTo(p[0] + p[2], p[1]); P.arc(p[0], p[1], p[2], 0, Math.PI * 2, true); };
+  const N = [], Q = [q[0]];
+  for (let i = 1; i < q.length; i++) {
+    const a = Q[Q.length - 1], dx = q[i][0] - a[0], dy = q[i][1] - a[1], l = Math.hypot(dx, dy);
+    if (l > 1e-4) { N.push([-dy / l, dx / l]); Q.push(q[i]); }
+  }
+  dot(q[0]);
+  // 이음매: 조금 꺾이면 두 조각이 같은 모서리를 나눠 쓰고(틈 없음), 많이 꺾이면 동그라미로 메움
+  let n0 = N[0];
+  for (let i = 0; i < N.length; i++) {
+    const a = Q[i], b = Q[i + 1], n = N[i], m = N[i + 1];
+    let n1 = n, next = m;
+    if (m) {
+      const c = n[0] * m[0] + n[1] * m[1];
+      if (c > 0.9) { const k = 1 / (1 + c); n1 = next = [(n[0] + m[0]) * k, (n[1] + m[1]) * k]; } else dot(b);
+    }
+    P.moveTo(a[0] + n0[0] * a[2], a[1] + n0[1] * a[2]); P.lineTo(b[0] + n1[0] * b[2], b[1] + n1[1] * b[2]);
+    P.lineTo(b[0] - n1[0] * b[2], b[1] - n1[1] * b[2]); P.lineTo(a[0] - n0[0] * a[2], a[1] - n0[1] * a[2]); P.closePath();
+    n0 = next;
+  }
+  dot(q[q.length - 1]);
+  return P;
+}
+const inkGeo = new WeakMap();
+function inkShape(m) {
+  let g = inkGeo.get(m);
+  if (!g || g.asp !== S.aspect) {
+    const q = inkCurve(m.s, m.w), box = [1e9, 1e9, -1e9, -1e9];
+    for (const [x, y, r] of q) { box[0] = Math.min(box[0], x - r); box[1] = Math.min(box[1], y - r); box[2] = Math.max(box[2], x + r); box[3] = Math.max(box[3], y + r); }
+    g = { asp: S.aspect, q, box, path: null }; inkGeo.set(m, g);
+  }
+  return g;
+}
+const inkPath = (m) => { const g = inkShape(m); return g.path || (g.path = inkOutline(g.q)); };
+// toScreen 을 따라 쪽 왼위를 원점, 쪽 폭을 1000 으로 하는 좌표로 맞춤
+function inkSpace(c, toScreen, x0) {
+  const [ax, ay] = toScreen(x0, 0), [bx, by] = toScreen(x0 + S.W, S.H);
+  c.translate(ax, ay); c.scale((bx - ax) / IU, (by - ay) / (IU / S.aspect));
+}
+function paintInk(ctx, ms, w, h) {
+  ctx.save(); ctx.setTransform(w / IU, 0, 0, h / (IU / S.aspect), 0, 0);
+  for (const m of ms) {
+    const P = inkPath(m);
+    if (m.c === 'k') { ctx.fillStyle = css(INKS.k.c); ctx.fill(P); continue; }
+    // 색 글씨는 알파 0.6 으로 표시해 두어 야간·고대비에서 셰이더가 밝은 색으로 바꾸게 함
+    ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = '#000'; ctx.fill(P);
+    ctx.globalCompositeOperation = 'source-over'; ctx.fillStyle = `rgba(${INKS[m.c].c.join(',')},.6)`; ctx.fill(P);
+  }
+  ctx.restore();
+}
+// 아직 종이에 합쳐지지 않은 획 + 지금 쓰는 획
+let inkKey = '';
+function drawInk() {
+  const v = view(), busy = !S.pdf || (S.turn && S.turn.kind !== 'peek');
+  const live = !busy && ANN.drag && ANN.drag.kind === 'ink' ? ANN.drag : null;
+  const list = busy ? [] : ANN.list.filter((m) => {
+    if (m.t !== 'ink' || (m.p !== v.left && m.p !== v.right) || erased(m)) return false;
+    const e = cache.get(m.p);
+    return !(e && e.tex && e.baked && e.baked.has(m.id));
+  });
+  const key = !list.length && !live ? '' : [S.docId, v.left, v.right, S.W, S.H, S.cx, S.cy, S.dpr, Z.k, Z.x, Z.y, CFG.theme, live && live.mid, ...list.map((m) => m.id)].join();
+  if (key === inkKey) return;
+  inkKey = key;
+  ictx.setTransform(1, 0, 0, 1, 0, 0); ictx.clearRect(0, 0, inkCv.width, inkCv.height);
+  if (!key) return;
+  for (const [p, x0] of [[v.left, -S.W], [v.right, 0]]) {
+    if (!p) continue;
+    ictx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0); inkSpace(ictx, bookToScreen, x0);
+    for (const m of list) if (m.p === p) { ictx.fillStyle = inkCss(m.c); ictx.fill(inkPath(m)); }
+    if (live && live.p === p) { ictx.fillStyle = inkCss(live.c); ictx.fill(inkOutline(inkCurve(live.tail ? [...live.s, ...live.tail] : live.s, live.w))); }
+  }
+}
+function inkDown(e) {
+  if (ANN.drag) annUp(null, true);
+  const b = toBook(e), at = pageAt(b);
+  if (!at || b.y < -20 || b.y > S.H + 20 || b.x < at.x0 - 20 || b.x > at.x0 + S.W + 20) return;
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* 합성 이벤트 등 */ }
+  if (ANN.tool === 'er' || (isPen(e) && (e.buttons & 32))) ANN.drag = { id: e.pointerId, kind: 'er', ...at, gone: new Set(), last: null };   // 32 = 펜 뒤쪽 지우개
+  else ANN.drag = { id: e.pointerId, kind: 'ink', ...at, mid: newId(), c: ANN.ink, w: ANN.inkW, s: [], tail: null, f: null, end: null };
+  inkMove(e);
+}
+function inkMove(e) {
+  let evs = e.getCoalescedEvents ? e.getCoalescedEvents() : null;      // 한 화면 사이에 지나간 점까지 모두
+  if (!evs || !evs.length) evs = [e];
+  const D = ANN.drag;
+  if (D.kind === 'er') { for (const x of evs) eraseTo(D, toUV(toBook(x), D.x0)); return; }
+  for (const x of evs) inkAdd(ANN.drag, x);
+  inkLive(ANN.drag);
+}
+function inkAdd(D, e) {
+  const q = toUV(toBook(e), D.x0);
+  // 필압 → 굵기. 마우스와 손가락은 늘 같은 굵기
+  const f = isPen(e) ? clamp(45 + 110 * Math.pow(e.pressure || 0, 0.8), 45, 155) : 100;
+  D.f = D.f === null ? f : D.f + (f - D.f) * 0.35;
+  const pt = [Math.round(q.u * IQ), Math.round(q.v * IQ), Math.round(D.f)], n = D.s.length;
+  if (!n) { D.s.push(...pt); return; }
+  const du = (pt[0] - D.s[n - 3]) / IQ, dv = (pt[1] - D.s[n - 2]) / IQ / S.aspect;
+  if (Math.hypot(du, dv) < Math.max(0.0005, Math.min(0.0012, 1.2 / (S.W * Z.k)))) { D.tail = pt; return; }
+  D.s.push(...pt); D.tail = null;
+  if (D.s.length >= INK_MAX) {      // 아주 긴 획은 나눠 담음
+    const next = { ...D, mid: newId(), s: D.s.slice(-3), tail: null, end: null };
+    inkCommit(D); ANN.drag = next;
+  }
+}
+// 새로 생긴 부분만 덧그림 (화면 전체를 다시 그리지 않음)
+function inkLive(D) {
+  const n = D.s.length / 3;
+  if (!D.end) D.end = { i: 1, a: inkPt(D.s, 0, D.w) };
+  const q = [D.end.a];
+  for (; D.end.i < n - 1; D.end.i++) {
+    const c = inkPt(D.s, D.end.i, D.w), b = inkMid(c, inkPt(D.s, D.end.i + 1, D.w));
+    inkQuad(q, D.end.a, c, b); D.end.a = b;
+  }
+  if (n > 1) q.push(inkPt(D.s, n - 1, D.w));
+  if (D.tail) q.push(inkPt(D.tail, 0, D.w));
+  ictx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0); inkSpace(ictx, bookToScreen, D.x0);
+  ictx.fillStyle = inkCss(D.c); ictx.fill(inkOutline(q));
+}
+function inkCommit(D) {
+  if (D.tail) D.s.push(...D.tail);
+  ANN.drag = null;
+  annDo([{ id: D.mid, a: null, b: { id: D.mid, p: D.p, t: 'ink', c: D.c, w: D.w, s: D.s, n: '', q: '', d: Date.now(), m: Date.now() } }]);
+}
+// 지우개: 지나간 자리에 닿은 획을 통째로
+function eraseTo(D, q) {
+  const b = [q.u * IU, q.v * IU / S.aspect], a = D.last || b, R0 = 9 / (S.W * Z.k) * IU;
+  D.last = b;
+  const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / (R0 * 0.7)));
+  let hit = false;
+  for (const m of ANN.list) {
+    if (m.t !== 'ink' || m.p !== D.p || D.gone.has(m.id)) continue;
+    const { q: pts, box } = inkShape(m);
+    for (let i = 0; i <= n && !D.gone.has(m.id); i++) {
+      const x = a[0] + (b[0] - a[0]) * i / n, y = a[1] + (b[1] - a[1]) * i / n;
+      if (x < box[0] - R0 || x > box[2] + R0 || y < box[1] - R0 || y > box[3] + R0) continue;
+      for (let j = 0; j < pts.length; j++) {
+        const s = pts[Math.max(0, j - 1)], t = pts[j], dx = t[0] - s[0], dy = t[1] - s[1];
+        const k = clamp(((x - s[0]) * dx + (y - s[1]) * dy) / (dx * dx + dy * dy || 1));
+        if (Math.hypot(x - s[0] - dx * k, y - s[1] - dy * k) < R0 + t[2]) { D.gone.add(m.id); hit = true; break; }
+      }
+    }
+  }
+  if (hit) { bumpPage(D.p); ANN.at = 0; requestDraw(); }
+}
+function inkUp(e, cancelled) {
+  const D = ANN.drag;
+  if (e && !cancelled) {
+    if (D.kind === 'er') eraseTo(D, toUV(toBook(e), D.x0));
+    else if (!isPen(e) || e.pressure > 0) inkAdd(D, e);
+  }
+  const C = ANN.drag;                                            // 긴 획이 나뉘었으면 뒤쪽 조각
+  if (C.kind === 'ink') { inkCommit(C); return; }                // 도중에 끊겨도 쓴 만큼은 남김
+  ANN.drag = null;
+  const ops = [...D.gone].map((id) => ({ id, a: markOf(id), b: null })).filter((o) => o.a);
+  if (ops.length) annDo(ops); else requestDraw();
+}
+// 쓰던 것을 없던 일로 (손바닥이 먼저 닿았던 경우)
+function dropDrag() {
+  const D = ANN.drag; ANN.drag = null;
+  if (D && D.gone && D.gone.size) { bumpPage(D.p); requestDraw(); }
 }
 
 /* ---- 글자 고르기 */
@@ -2525,6 +2882,7 @@ function rectsFor(d, a, b) {
 function annDown(e) {
   closePop();
   finishNow(); S.turn = null;
+  if (isInk(ANN.tool)) { inkDown(e); return; }
   const b = toBook(e), at = pageAt(b);
   if (!at || b.y < -20 || b.y > S.H + 20 || b.x < at.x0 - 20 || b.x > at.x0 + S.W + 20) return;
   try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* 합성 이벤트 등 */ }
@@ -2533,6 +2891,7 @@ function annDown(e) {
 }
 function annMove(e) {
   const D = ANN.drag; if (!D) return;
+  if (D.kind) { if (e) inkMove(e); return; }
   if (e) {
     D.b = toUV(toBook(e), D.x0);
     const [x, y] = stageXY(e);
@@ -2561,6 +2920,7 @@ function annBuild(D) {
 }
 async function annUp(e, cancelled) {
   const D = ANN.drag; if (!D) return;
+  if (D.kind) { inkUp(e, cancelled); return; }
   if (cancelled) { ANN.drag = null; requestDraw(); return; }
   if (!D.moved) {
     ANN.drag = null;
@@ -2589,7 +2949,7 @@ function annHit(b) {
   const px = 3 / Z.k;
   for (let i = ANN.list.length - 1; i >= 0; i--) {
     const m = ANN.list[i];
-    if (m.p !== at.p || m.t === 'memo') continue;
+    if (m.p !== at.p || m.t === 'memo' || m.t === 'ink') continue;
     if (m.r.some((r) => b.x >= at.x0 + r[0] * S.W - px && b.x <= at.x0 + r[2] * S.W + px && b.y >= r[1] * S.H - px && b.y <= r[3] * S.H + px)) return m;
   }
   return null;
@@ -2599,37 +2959,53 @@ function annHit(b) {
 function setTool(t) {
   if (t && !S.pdf) return;
   closePop();
-  const was = !!ANN.tool;
+  const was = !!ANN.tool, wasInk = isInk(ANN.tool);
+  if (ANN.drag && ANN.drag.kind) annUp(null, true);
   ANN.tool = t; ANN.drag = null;
+  if (!isInk(t)) for (const e of cache.values()) freeBase(e);
   if (t) {
     if (lens.latched) setLens(false);
     hover(null);
     for (const p of visiblePages()) getText(p).catch(() => {});
-    if (!ANN.hinted) { ANN.hinted = true; toast('글자 위를 끌면 칠해집니다 · 칠한 곳을 누르면 색 바꾸기·메모·지우기 · Esc = 끝내기', 5000); }
+    ANN.last = t; localStorage.setItem('reader.annTool', t);
+    if (isInk(t)) {
+      if (!ANN.inkHinted) { ANN.inkHinted = true; toast('쪽 위에 그대로 쓰면 됩니다 · 지우개는 닿은 획을 통째로 지웁니다 · 저절로 저장됩니다', 5000); }
+    } else if (!ANN.hinted) { ANN.hinted = true; toast('글자 위를 끌면 칠해집니다 · 칠한 곳을 누르면 색 바꾸기·메모·지우기 · Esc = 끝내기', 5000); }
   }
   annCtl.hidden = !t;
   document.body.classList.toggle('ann-on', !!t);
-  canvas.classList.toggle('mark', !!t);
+  canvas.classList.toggle('mark', !!t && !isInk(t));
+  canvas.classList.toggle('pen', isInk(t));
+  document.body.classList.toggle('ink-on', isInk(t));
   updateAnnUi();
-  if (was !== !!t) placeAnnBar();   // 막대는 쪽 위에 떠 있음: 쪽 크기는 그대로
+  if (was !== !!t || wasInk !== isInk(t)) placeAnnBar();   // 막대는 쪽 위에 떠 있음: 쪽 크기는 그대로
   requestDraw();
 }
 function setColor(c) { ANN.color = c; localStorage.setItem('reader.annColor', c); updateAnnUi(); }
+function setInk(c, w) {
+  if (c) { ANN.ink = c; localStorage.setItem('reader.inkColor', c); }
+  if (w) { ANN.inkW = w; localStorage.setItem('reader.inkW', w); }
+  if (ANN.tool !== 'pen') setTool('pen'); else updateAnnUi();
+}
 function updateAnnUi() {
   setPressed($('#hlBtn'), !!ANN.tool);
   for (const b of annCtl.querySelectorAll('[data-tool]')) setPressed(b, b.dataset.tool === ANN.tool);
   for (const b of annCtl.querySelectorAll('[data-color]')) setPressed(b, b.dataset.color === ANN.color);
+  for (const b of annCtl.querySelectorAll('[data-ink]')) setPressed(b, b.dataset.ink === ANN.ink);
+  for (const b of annCtl.querySelectorAll('[data-w]')) setPressed(b, +b.dataset.w === ANN.inkW);
   $('#annUndo').disabled = !ANN.undo.length; $('#annRedo').disabled = !ANN.redo.length;
   if (!$('#side').hidden && !$('#annList').hidden) renderAnnList();
 }
 $('#hlBtn').addEventListener('click', () => {
   if (!S.pdf) { toast('먼저 PDF를 열어 주세요.', 2000); return; }
-  setTool(ANN.tool ? null : 'hl');
+  setTool(ANN.tool ? null : isInk(ANN.last) ? 'pen' : Object.hasOwn(KINDS, ANN.last) && ANN.last !== 'ink' ? ANN.last : 'hl');
 });
 annCtl.addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.tool) setTool(b.dataset.tool);
   else if (b.dataset.color) setColor(b.dataset.color);
+  else if (b.dataset.ink) setInk(b.dataset.ink);
+  else if (b.dataset.w) setInk(null, +b.dataset.w);
   else if (b.id === 'annUndo') annUndo();
   else if (b.id === 'annRedo') annUndo(true);
   else if (b.id === 'annListBtn') { closePop(); sideTab('ann'); toggleSide(true); }
@@ -2678,7 +3054,7 @@ function closePop() {
   if (m.t === 'memo' && !m.n) {       // 빈 메모는 남기지 않음
     ANN.list = ANN.list.filter((x) => x !== m);
     if (!E.fresh) { ANN.undo.push([{ id: m.id, a: E.before, b: null }]); ANN.redo = []; }
-    annSave(); annChanged(null, true);
+    annSave([m.p]); annChanged(null, true);
     return;
   }
   if (E.fresh || m.n !== E.before.n || m.c !== E.before.c) { m.m = Date.now(); annDo([{ id: m.id, a: E.fresh ? null : E.before, b: m }]); }
@@ -2687,20 +3063,21 @@ function closePop() {
 annText.addEventListener('input', () => {
   const m = ANN.edit && markOf(ANN.edit.id); if (!m) return;
   m.n = annText.value; ANN.rev++; requestDraw();
-  clearTimeout(ANN.saveTimer); ANN.saveTimer = setTimeout(annSave, 400);
+  clearTimeout(ANN.saveTimer); ANN.saveTimer = setTimeout(() => annSave([m.p]), 400);
 });
 annText.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); closePop(); } });
 annPop.addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b || !ANN.edit) return;
   const m = markOf(ANN.edit.id); if (!m) return;
-  if (b.dataset.color) { m.c = b.dataset.color; setColor(m.c); syncPop(); annSave(); annChanged([m.p], true); }
+  if (b.dataset.color) { m.c = b.dataset.color; setColor(m.c); syncPop(); annSave([m.p]); annChanged([m.p], true); }
   else if (b.id === 'annDel') {
     if (ANN.edit.fresh) { annText.value = ''; closePop(); }
     else { Object.assign(m, ANN.edit.before); annDelete(m.id); }
   }
   else if (b.id === 'annOk') closePop();
 });
-window.addEventListener('pagehide', () => closePop());
+window.addEventListener('pagehide', () => { if (ANN.drag && ANN.drag.kind) annUp(null, true); closePop(); Marks.guard(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { if (ANN.drag && ANN.drag.kind) annUp(null, true); Marks.guard(); } });
 
 /* ---- 쪽 옆 메모 상자 + 종이 위 메모 표시 */
 const hasNotes = () => ANN.list.some((m) => m.n);
@@ -2836,12 +3213,19 @@ notesEl.addEventListener('click', (e) => {
 function renderAnnList() {
   const box = $('#annRows'), keep = $('#annList').scrollTop;
   box.innerHTML = '';
-  const list = ANN.list.filter((m) => m.t !== 'memo' || m.n).sort(byPos);
+  const ink = new Map();       // 손글씨는 쪽마다 한 줄로 묶음
+  for (const m of ANN.list) if (m.t === 'ink') ink.set(m.p, (ink.get(m.p) || 0) + 1);
+  const list = [...ANN.list.filter((m) => m.t !== 'ink' && (m.t !== 'memo' || m.n)), ...[...ink].map(([p, k]) => ({ t: 'ink', p, k }))].sort(byPos);
   for (const id of ['#savePdf', '#saveMarks']) $(id).disabled = !list.length;
-  if (!list.length) { box.innerHTML = '<div class="empty">아직 표시가 없습니다.<br>위쪽 형광펜 버튼(H 키)을 켜고 글자 위를 끌어 보세요.</div>'; return; }
+  if (!list.length) { box.innerHTML = '<div class="empty">아직 표시가 없습니다.<br>위쪽 연필 버튼을 켜고 손글씨를 쓰거나 형광펜으로 글자 위를 끌어 보세요.</div>'; return; }
   const ul = document.createElement('ul');
   for (const m of list) {
     const li = document.createElement('li');
+    if (m.t === 'ink') {
+      const it = sideItem(`손글씨 ${m.k}획`, m.p, () => inkClear(m.p), '이 쪽의 손글씨 모두 지우기');
+      it.classList.add('ann'); it.style.setProperty('--c', '#8d8378');
+      li.append(it); ul.append(li); continue;
+    }
     const it = sideItem(m.t === 'memo' ? '' : m.q || '(네모 영역)', m.p, () => annDelete(m.id), '표시 지우기');
     it.classList.add('ann'); it.style.setProperty('--c', css(markColor(m)));
     if (m.n) { const s = document.createElement('span'); s.className = 'memo'; s.textContent = m.n; it.querySelector('.t').append(s); }
@@ -2849,6 +3233,13 @@ function renderAnnList() {
     li.append(it); ul.append(li);
   }
   box.append(ul); $('#annList').scrollTop = keep;
+}
+
+function inkClear(p) {
+  const ops = marksOn(p).filter((m) => m.t === 'ink').map((m) => ({ id: m.id, a: m, b: null }));
+  if (!ops.length) return;
+  annDo(ops);
+  toast(`${p}쪽의 손글씨를 모두 지웠습니다.`, 6000, { label: '되돌리기', fn: () => annUndo() });
 }
 
 /* ---- 내보내기 · 가져오기 */
@@ -2877,16 +3268,16 @@ const marksPayload = () => ({ app: 'bookshelf-pdf-reader', v: 1, name: S.name, f
 function exportMarks() {
   closePop();
   if (!ANN.list.length) { toast('저장할 표시가 없습니다.'); return; }
-  deliver(JSON.stringify(marksPayload(), null, 1), bookName() + '.표시.json', 'application/json',
+  deliver(JSON.stringify(marksPayload()), bookName() + '.표시.json', 'application/json',
     '표시 파일을 저장했습니다(다운로드 폴더). 다른 기기에서 같은 PDF를 열고 "불러오기"로 여세요.');
 }
 // 합치기: 같은 표시는 나중에 고친 쪽을 남김
 function mergeMarks(arr) {
-  const ops = [], seen = new Set();
+  const ops = [], seen = new Set(), now = new Map(ANN.list.map((m) => [m.id, m]));
   for (const raw of arr) {
     const m = cleanMark(raw); if (!m || seen.has(m.id)) continue;
     seen.add(m.id);
-    const old = markOf(m.id);
+    const old = now.get(m.id);
     if (!old) ops.push({ id: m.id, a: null, b: m });
     else if (m.m > old.m) ops.push({ id: m.id, a: old, b: m });
   }
@@ -2905,21 +3296,27 @@ async function importMarks(file) {
   toast(`표시 ${ops.length}개를 불러왔습니다.`, 5000, { label: '되돌리기', fn: () => annUndo() });
 }
 async function buildPdf() {
-  const list = ANN.list.filter((m) => m.t !== 'memo' || m.n).sort(byPos);
+  const list = ANN.list.filter((m) => m.t !== 'memo' || m.n), nums = [...new Set(list.map((m) => m.p))].sort((a, b) => a - b);
   const doc = S.pdf, src = await doc.getData(), pages = [];
-  for (const p of new Set(list.map((m) => m.p))) {
+  for (const p of nums) {
     const page = await doc.getPage(p), vp = page.getViewport({ scale: 1 }), g = pageFit(vp);
     const at = (u, v) => vp.convertToPdfPoint(u * g.bw - g.ox, v * g.bh - g.oy);
-    pages.push({ ref: page.ref, marks: list.filter((m) => m.p === p).map((m) => ({
+    pages.push({ ref: page.ref, marks: list.filter((m) => m.p === p && m.t !== 'ink').sort(byPos).map((m) => ({
       id: m.id, kind: m.t === 'box' ? 'hl' : m.t, color: markColor(m), note: m.n, time: m.m,
       pin: m.t === 'memo' ? at(m.x, m.y) : null,
       quads: m.r ? m.r.map((r) => [at(r[0], r[1]), at(r[2], r[1]), at(r[0], r[3]), at(r[2], r[3])]) : null })) });
+    // 손글씨: 같은 색·굵기끼리 PDF 표준 잉크 주석 하나로 묶음 (획마다 하나씩이면 파일이 무거워짐)
+    const groups = new Map();
+    for (const m of list) if (m.p === p && m.t === 'ink') { const k = m.c + '-' + m.w; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(m); }
+    for (const [k, ms] of groups) pages[pages.length - 1].marks.push({
+      id: `ink-${p}-${k}`, kind: 'ink', color: INKS[ms[0].c].c, note: '', time: Math.max(...ms.map((m) => m.m)), width: ms[0].w * g.bw,
+      strokes: ms.map((m) => inkShape(m).q.map(([x, y, r]) => [...at(x / IU, y / IU * S.aspect), r * 2 / IU * g.bw])) });
   }
   const out = await PdfMark.build(src, pages, marksPayload());
   // 내보내기 전에 실제로 열리고 표시가 들어 있는지 확인
   const test = await pdfjsLib.getDocument({ data: out.slice(), isEvalSupported: false }).promise;
   try {
-    const got = await (await test.getPage(list[0].p)).getAnnotations();
+    const got = await (await test.getPage(nums[0])).getAnnotations();
     if (test.numPages !== doc.numPages || got.length < pages[0].marks.length) throw new Error('verify failed');
   } finally { test.destroy(); }
   return out;
@@ -2932,7 +3329,7 @@ async function exportPdf() {
   try {
     const out = await buildPdf();
     if (id !== S.docId) return;
-    deliver(out, name, 'application/pdf', '형광펜과 메모가 들어간 PDF 사본을 저장했습니다(다운로드 폴더). 원본은 그대로입니다.');
+    deliver(out, name, 'application/pdf', '필기와 형광펜, 메모가 들어간 PDF 사본을 저장했습니다(다운로드 폴더). 원본은 그대로입니다.');
   } catch (err) {
     console.error(err);
     toast(err && err.code === 'encrypted'
@@ -2982,5 +3379,5 @@ if (WEB_VER) {
 }
 
 // 디버깅/테스트용
-window.__reader = { S, Z, CFG, curlGeometry, go, jump, cache, lens, RD, textData, getText, setZoom, applyCfg, hiCache, pageLayout, lensMoveLine, ANN, zoomTo, panBy, setTool, annDo, annUndo, bookToScreen, buildPdf, importMarks, openPdf, marksPayload };
+window.__reader = { S, Z, CFG, curlGeometry, go, jump, cache, lens, RD, textData, getText, setZoom, applyCfg, hiCache, pageLayout, lensMoveLine, ANN, zoomTo, panBy, setTool, annDo, annUndo, bookToScreen, buildPdf, importMarks, openPdf, marksPayload, Marks, setInk };
 })();

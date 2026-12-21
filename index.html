@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' data: blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'">
-<meta name="app-version" content="2026.12.21-ec9050">
+<meta name="app-version" content="2026.12.21-308dfc">
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#1d1713">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -43,7 +43,7 @@
     <button id="next" class="btn icon" title="다음 쪽 (→)" aria-label="다음 쪽"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
   </div>
   <div class="group right">
-    <button id="hlBtn" class="btn icon toggle" title="형광펜 · 메모 (H)" aria-label="형광펜과 메모" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M14.5 4l5.5 5.5-8.5 8.5H7.5L6 16.5v-4z"/><path d="M3.5 21h17"/></svg></button>
+    <button id="hlBtn" class="btn icon toggle" title="필기 · 형광펜 · 메모 (P · H · M)" aria-label="필기와 형광펜, 메모" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M14.5 4l5.5 5.5-8.5 8.5H7.5L6 16.5v-4z"/><path d="M3.5 21h17"/></svg></button>
     <button id="bmBtn" class="btn icon toggle hide-s" title="책갈피 꽂기/빼기 (B)" aria-label="책갈피" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M7 3.5h10v17l-5-4-5 4z"/></svg></button>
     <button id="lensBtn" class="btn icon toggle" title="돋보기 (Z) · 마우스 오른쪽 버튼을 누르고 있어도 켜집니다" aria-label="돋보기" aria-pressed="false"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5.5 5.5"/></svg></button>
     <button id="zoomBtn" class="btn icon toggle hide-xs" title="쪽 확대 (Ctrl + / Ctrl −)" aria-label="쪽 확대" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="4" y="3" width="13" height="17" rx="1.5"/><circle cx="15.5" cy="15.5" r="4" class="fillbg"/><path d="M18.5 18.5l3 3M15.5 13.8v3.4M13.8 15.5h3.4"/></svg></button>
@@ -64,6 +64,7 @@
   <div class="sheet" id="sheetR"></div>
   <canvas id="gl" role="img" aria-label="PDF 페이지"></canvas>
   <canvas id="ov" aria-hidden="true"></canvas>
+  <canvas id="ink" aria-hidden="true"></canvas>
   <div id="notes"></div>
   <div id="ribbon" hidden aria-hidden="true"></div>
   <div id="lens" hidden><canvas id="lensCanvas"></canvas><canvas id="lensHl"></canvas><span id="lensZoom"></span></div>
@@ -82,8 +83,11 @@
     <span class="sep"></span>
     <button data-a="x" title="돋보기 끄기 (Esc)" aria-label="돋보기 끄기"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
-  <div id="annCtl" hidden role="toolbar" aria-label="형광펜과 메모 도구">
+  <div id="annCtl" hidden role="toolbar" aria-label="필기와 형광펜, 메모 도구">
     <button id="annGrip" title="막대 옮기기: 끌어서 왼쪽 · 위 · 오른쪽에 놓기 (누르면 차례로 옮겨짐)" aria-label="도구 막대 옮기기"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg></button>
+    <button data-tool="pen" title="펜: 손글씨 쓰기 (P)" aria-label="펜" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 20l1.2-4.8L16.5 3.9a1.8 1.8 0 0 1 2.6 0l1 1a1.8 1.8 0 0 1 0 2.6L8.8 18.8z"/><path d="M14.5 6l3.5 3.5"/></svg><span>펜</span></button>
+    <button data-tool="er" title="지우개: 닿은 획을 통째로 지우기 (E)" aria-label="지우개" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M8.5 19.5l-4.7-4.7a1.5 1.5 0 0 1 0-2.1l8.4-8.4a1.5 1.5 0 0 1 2.1 0l5.4 5.4a1.5 1.5 0 0 1 0 2.1l-7.7 7.7z"/><path d="M8 8.5l7.5 7.5M8.5 19.5h12"/></svg><span>지우개</span></button>
+    <span class="sep"></span>
     <button data-tool="hl" title="형광펜: 글자 위를 끌기" aria-label="형광펜" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M14.5 4l5.5 5.5-8.5 8.5H7.5L6 16.5v-4z"/><path d="M3.5 21h17"/></svg><span>형광펜</span></button>
     <button data-tool="ul" title="밑줄: 글자 위를 끌기" aria-label="밑줄" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M7 4v7a5 5 0 0 0 10 0V4M5 20.5h14"/></svg><span>밑줄</span></button>
     <button data-tool="box" title="영역: 네모로 칠하기 (그림 · 스캔한 쪽)" aria-label="영역" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1" stroke-dasharray="3 2.5"/></svg><span>영역</span></button>
@@ -93,12 +97,18 @@
     <button data-color="g" class="dot-g" title="초록" aria-label="초록" aria-pressed="false"><i></i></button>
     <button data-color="p" class="dot-p" title="분홍" aria-label="분홍" aria-pressed="false"><i></i></button>
     <button data-color="b" class="dot-b" title="파랑" aria-label="파랑" aria-pressed="false"><i></i></button>
+    <button data-ink="k" class="ink-k" title="검정 펜" aria-label="검정 펜" aria-pressed="false"><i></i></button>
+    <button data-ink="b" class="ink-b" title="파랑 펜" aria-label="파랑 펜" aria-pressed="false"><i></i></button>
+    <button data-ink="r" class="ink-r" title="빨강 펜" aria-label="빨강 펜" aria-pressed="false"><i></i></button>
+    <button data-w="0.0016" title="가는 펜" aria-label="가는 펜" aria-pressed="false"><i style="--d:4px"></i></button>
+    <button data-w="0.0028" title="보통 굵기 펜" aria-label="보통 굵기 펜" aria-pressed="false"><i style="--d:8px"></i></button>
+    <button data-w="0.0052" title="굵은 펜" aria-label="굵은 펜" aria-pressed="false"><i style="--d:14px"></i></button>
     <span class="sep"></span>
     <button id="annUndo" title="되돌리기 (Ctrl+Z)" aria-label="되돌리기"><svg viewBox="0 0 24 24"><path d="M8 5L4 9l4 4"/><path d="M4 9h10a5.5 5.5 0 0 1 0 11h-4"/></svg></button>
     <button id="annRedo" title="다시 하기 (Ctrl+Y)" aria-label="다시 하기"><svg viewBox="0 0 24 24"><path d="M16 5l4 4-4 4"/><path d="M20 9H10a5.5 5.5 0 0 0 0 11h4"/></svg></button>
     <span class="sep"></span>
     <button id="annListBtn" title="표시 목록과 저장" aria-label="표시 목록과 저장"><svg viewBox="0 0 24 24"><path d="M12 4v11M8 11l4 4 4-4M5 20h14"/></svg><span>목록·저장</span></button>
-    <button id="annClose" title="끝내기 (Esc)" aria-label="형광펜 끝내기"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <button id="annClose" title="끝내기 (Esc)" aria-label="필기 끝내기"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
   <div id="annPop" hidden role="dialog" aria-label="표시 고치기">
     <div class="row"><b id="annKind"></b>
@@ -167,7 +177,7 @@
     </div>
     <h2>편의 기능</h2>
     <label class="chk"><input type="checkbox" data-cfg="notes"> 쪽 옆에 메모 상자 보이기</label>
-    <label class="chk"><input type="checkbox" data-cfg="penOnly"> 펜으로만 칠하기 (손가락은 넘기기 · 확대)</label>
+    <label class="chk"><input type="checkbox" data-cfg="penOnly"> 펜으로만 쓰고 칠하기 (손가락은 넘기기 · 확대)</label>
     <label class="chk"><input type="checkbox" data-cfg="reduceMotion"> 움직임 줄이기 (넘김 효과 없이 바로 바뀜)</label>
     <label class="chk"><input type="checkbox" data-cfg="slowClick"> 천천히 눌러도 되는 두 번 클릭</label>
     <label class="chk"><input type="checkbox" data-cfg="rightToggle"> 오른쪽 클릭 한 번으로 돋보기 켜기/끄기</label>
@@ -188,8 +198,9 @@
         <dt>돋보기 조절</dt><dd>휠 = 글자 크기 · Shift+휠 = 줄 수 · ↑ ↓ = 한 줄씩 이동 · 위 오른쪽 조절 막대</dd>
         <dt>쪽 확대</dt><dd>확대 버튼 · Ctrl + / Ctrl − / Ctrl 0 · 두 손가락 벌리기 · 확대 중에는 끌어서 움직이기</dd>
         <dt>읽어주기</dt><dd>스피커 버튼 또는 R · Space = 잠깐 멈춤 · 쉼표(,) 마침표(.) = 앞/다음 문장</dd>
-        <dt>형광펜</dt><dd>형광펜 버튼 또는 H 키를 켜고 글자 위를 끌기 · 밑줄 · 네모 영역 · 네 가지 색 · 십자 화살표 손잡이를 끌면 막대를 왼쪽·위·오른쪽으로 옮김 · Ctrl+Z = 되돌리기 · Esc = 끝내기</dd>
-        <dt>애플펜슬</dt><dd>형광펜을 켜고 펜으로 칠하면 손가락은 넘기기(쓸어 넘기기)와 확대에 쓰입니다 · 손바닥이 닿아도 괜찮습니다</dd>
+        <dt>손글씨</dt><dd>연필 버튼 → [펜] 또는 P 키 · 검정·파랑·빨강, 굵기 3가지 · 지우개(E 키)는 닿은 획을 통째로 지움 · Ctrl+Z = 되돌리기</dd>
+        <dt>형광펜</dt><dd>연필 버튼 → [형광펜] 또는 H 키를 켜고 글자 위를 끌기 · 밑줄 · 네모 영역 · 네 가지 색 · 십자 화살표 손잡이를 끌면 막대를 왼쪽·위·오른쪽으로 옮김 · Ctrl+Z = 되돌리기 · Esc = 끝내기</dd>
+        <dt>애플펜슬</dt><dd>펜이나 형광펜을 켜고 애플펜슬로 쓰면 손가락은 넘기기(쓸어 넘기기)와 확대에 쓰입니다 · 누르는 힘에 따라 굵기가 달라집니다 · 손바닥이 닿아도 괜찮습니다</dd>
         <dt>메모</dt><dd>M 키를 누르고 원하는 곳을 누르거나 글자 위를 끌기 · 칠한 곳을 누르면 메모 쓰기, 색 바꾸기, 지우기</dd>
         <dt>표시 저장</dt><dd>표시는 저절로 저장됩니다 · 목차 버튼의 [표시] 탭에서 PDF 사본이나 표시 파일로 저장</dd>
         <dt>목차·책갈피</dt><dd>목차 버튼 또는 T · 책갈피 버튼 또는 B</dd>
@@ -210,14 +221,14 @@
         <button class="btn big" id="sampleBtn">샘플 책 열기</button>
       </div>
       <p class="hint">PDF 파일을 이 창으로 끌어다 놓아도 됩니다.</p>
-      <p class="hint" id="iosHint" hidden>Safari의 공유 버튼 → <b>홈 화면에 추가</b>를 하면 앱처럼 열리고 인터넷 없이도 볼 수 있습니다. 형광펜과 메모는 Safari와 홈 화면 앱에 따로 저장되니, 추가한 뒤에는 홈 화면 앱에서 쓰세요.</p>
+      <p class="hint" id="iosHint" hidden>Safari의 공유 버튼 → <b>홈 화면에 추가</b>를 하면 앱처럼 열리고 인터넷 없이도 볼 수 있습니다. 필기와 형광펜, 메모는 Safari와 홈 화면 앱에 따로 저장되니, 추가한 뒤에는 홈 화면 앱에서 쓰세요.</p>
       <details class="help">
         <summary>사용법 보기</summary>
         <ul>
           <li><b>넘기기</b> 페이지 바깥쪽을 잡고 끌기 · 클릭 · ← → 키</li>
           <li><b>돋보기</b> 🔍 버튼 · Z 키 · 오른쪽 버튼 누르는 동안</li>
           <li><b>쪽 확대</b> Ctrl + / Ctrl − · 두 손가락</li>
-          <li><b>형광펜·메모</b> 형광펜 버튼 · H 키 · M 키</li>
+          <li><b>필기·형광펜·메모</b> 연필 버튼 · P 키 · H 키 · M 키</li>
           <li><b>읽어주기</b> 스피커 버튼 · R 키</li>
           <li><b>설정</b> ⚙ 버튼: 종이 색 · 큰 화면</li>
           <li><b>모든 키</b> ? 키 또는 ⓘ 버튼</li>
