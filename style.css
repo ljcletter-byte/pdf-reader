@@ -247,6 +247,7 @@ body.dark #notes .note { background: #342c22; color: #eadfca; }
 
 #side .annsave { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 4px 2px 10px; }
 #side .annsave .btn { border-color: var(--line); font-size: 14px; padding: 0 6px; }
+#side .annsave #copyMarks { grid-column: 1 / -1; }
 #side .annsave #savePdf { grid-column: 1 / -1; font-size: 15px; }
 #side .item.ann { align-items: flex-start; border-left: 5px solid var(--c); border-radius: 4px 8px 8px 4px; margin-bottom: 4px; }
 #side .item.ann .t { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.45; color: var(--muted); }
@@ -316,6 +317,8 @@ body.dark #notes .note { background: #342c22; color: #eadfca; }
 .segrow { display: flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
 .segrow button { flex: 1; height: 40px; border: 0; background: #2a221c; color: var(--muted); font: inherit; font-size: 15px; cursor: pointer; }
 .segrow button + button { border-left: 1px solid #3d332b; }
+.segrow button:disabled { opacity: .45; cursor: default; }
+#bkInfo { margin: 6px 2px 0; font-size: 14px; color: var(--muted); }
 .segrow button.on { background: #4a3b2e; color: var(--fg); }
 .chk { display: flex; align-items: flex-start; gap: 10px; padding: 7px 2px; font-size: 15px; line-height: 1.4; cursor: pointer; }
 .chk input { width: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--accent); }
@@ -438,7 +441,8 @@ body.xnarrow:not(.loaded) #openBtn .lbl { display: none; }
 body.xnarrow:not(.loaded) #openBtn { width: 40px; padding: 0; }
 
 /* 안내 문구가 그 아래 쪽을 누르거나 칠하는 것을 막지 않도록 */
-#toast { pointer-events: none; word-break: keep-all; }
+#toast { pointer-events: none; word-break: keep-all; width: max-content; box-sizing: border-box; }
+body.xnarrow #toast { max-width: calc(100% - 20px); }
 #toast button { pointer-events: auto; }
 
 /* ------------------------------------------------- 아이패드 · 웹에 올린 판 */

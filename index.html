@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' data: blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'">
-<meta name="app-version" content="2026.12.22-3d28cf">
+<meta name="app-version" content="2026.12.23-098df7">
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#1d1713">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -91,6 +91,7 @@
     <button data-tool="hl" title="형광펜: 글자 위를 끌기" aria-label="형광펜" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M14.5 2.5l5.5 5.5-8.5 8.5H7.5L6 15v-4z"/><path d="M3 21h18" stroke="#ffe250" stroke-width="4"/></svg><span>형광펜</span></button>
     <button data-tool="ul" title="밑줄: 글자 위를 끌기" aria-label="밑줄" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M7 4v7a5 5 0 0 0 10 0V4M5 20.5h14"/></svg><span>밑줄</span></button>
     <button data-tool="box" title="영역: 네모로 칠하기 (그림 · 스캔한 쪽)" aria-label="영역" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1" stroke-dasharray="3 2.5"/></svg><span>영역</span></button>
+    <button data-tool="cp" title="글자 복사: 글자 위를 끌거나 문장을 누르기 (C)" aria-label="글자 복사" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7.5a2 2 0 0 0 2 2h2.5"/></svg><span>복사</span></button>
     <button data-tool="memo" title="메모: 원하는 곳을 누르거나 글자 위를 끌기 (M)" aria-label="메모" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 4h16v11l-5 5H4z"/><path d="M8 9h8M8 13h5"/></svg><span>메모</span></button>
     <span class="sep"></span>
     <button data-color="y" class="dot-y" title="노랑" aria-label="노랑" aria-pressed="false"><i></i></button>
@@ -118,7 +119,7 @@
       <button data-color="b" class="dot-b" title="파랑" aria-label="파랑" aria-pressed="false"><i></i></button>
     </div>
     <textarea id="annText" rows="4" maxlength="5000" placeholder="메모를 적으세요 (비워 두어도 됩니다)" aria-label="메모 내용"></textarea>
-    <div class="row"><button id="annDel" class="btn">지우기</button><button id="annOk" class="btn primary" title="Ctrl+Enter">확인</button></div>
+    <div class="row"><button id="annDel" class="btn">지우기</button><button id="annCopy" class="btn" hidden>글 복사</button><button id="annOk" class="btn primary" title="Ctrl+Enter">확인</button></div>
   </div>
   <div id="zoomCtl" hidden role="toolbar" aria-label="쪽 확대 조절">
     <button data-z="-" title="작게 (Ctrl −)" aria-label="축소"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button>
@@ -163,6 +164,7 @@
         <button id="savePdf" class="btn">PDF 사본으로 저장</button>
         <button id="saveMarks" class="btn">표시 파일로 저장</button>
         <button id="loadMarks" class="btn">불러오기</button>
+        <button id="copyMarks" class="btn">표시한 글 모두 복사</button>
         <input type="file" id="marksFile" accept=".json,application/json" hidden>
       </div>
       <div id="annRows"></div>
@@ -193,6 +195,10 @@
     <div class="segrow" id="modeRow">
       <button data-mode="auto">자동</button><button data-mode="single">한 쪽</button><button data-mode="double">두 쪽</button>
     </div>
+    <h2>쪽 여백 (이 책만)</h2>
+    <div class="segrow" id="cropRow">
+      <button data-crop="0">그대로</button><button data-crop="1">줄여서 크게</button>
+    </div>
     <h2>돋보기 (글자 <b class="lens-pct"></b> · <b class="lens-n"></b>)</h2>
     <div class="segrow" id="lensSet">
       <button data-lens="s-" aria-label="돋보기 글자 작게">글자 −</button><button data-lens="s+" aria-label="돋보기 글자 크게">글자 +</button><button data-lens="l-" aria-label="보이는 줄 줄이기">줄 −</button><button data-lens="l+" aria-label="보이는 줄 늘리기">줄 +</button><button data-lens="fit" aria-label="돋보기 처음 크기로">처음대로</button>
@@ -206,6 +212,9 @@
     <label class="chk"><input type="checkbox" data-cfg="lensFollow"> 읽어주는 문장을 돋보기가 따라가기</label>
     <label class="chk"><input type="checkbox" data-cfg="keepBars"> 전체화면에서도 메뉴 늘 보이기</label>
     <label class="chk"><input type="checkbox" data-cfg="shelf"> 연 책을 이 기기의 책장에 보관하기</label>
+    <h2>백업 (필기 · 메모 · 책갈피 · 읽던 곳)</h2>
+    <div class="segrow"><button id="bkSave">지금 백업</button><button id="bkLoad">백업 불러오기</button></div>
+    <p id="bkInfo"></p>
     <div class="setfoot"><button id="setHelp" class="btn">사용법 보기</button><button id="setClose" class="btn primary">닫기</button></div>
     <p id="ver" hidden></p>
   </div>
@@ -227,6 +236,10 @@
         <dt>메모</dt><dd>M 키를 누르고 원하는 곳을 누르거나 글자 위를 끌기 · 칠한 곳을 누르면 메모 쓰기, 색 바꾸기, 지우기</dd>
         <dt>표시 저장</dt><dd>표시는 저절로 저장됩니다 · 목차 버튼의 [표시] 탭에서 PDF 사본이나 표시 파일로 저장</dd>
         <dt>책장</dt><dd>연 책을 이 기기에 보관해 두고 첫 화면이나 왼쪽 위 폴더 버튼에서 바로 다시 엽니다 · 설정의 [책장에 보관하기]로 켜고 끔</dd>
+        <dt>여백 줄이기</dt><dd>W 키 또는 설정의 [쪽 여백]: 흰 가장자리를 줄여 글자를 크게 봅니다 · 가장자리에 그림이나 필기가 있는 쪽은 그대로 둡니다</dd>
+        <dt>링크</dt><dd>옅은 파란 밑줄이 있는 곳을 누르면 그 쪽으로 갑니다 · 안내의 [돌아가기]로 되돌아옵니다</dd>
+        <dt>글자 복사</dt><dd>연필 버튼 → [복사] 또는 C 키를 켜고 글자 위를 끌거나 문장을 누르기 · 형광펜을 누르면 나오는 [글 복사] · 목차 버튼의 [표시] 탭에서 표시한 글 모두 복사</dd>
+        <dt>백업</dt><dd>설정의 [지금 백업]: 모든 책의 필기와 읽던 곳을 파일 하나로 저장합니다(PDF 원본은 빼고) · 다른 기기에서 [백업 불러오기]로 합칠 수 있습니다</dd>
         <dt>본문 찾기</dt><dd>목차 버튼 → [찾기] 탭 또는 Ctrl+F · 띄어쓰기가 달라도 찾음 · 아래 막대의 ‹ › 또는 F3 = 앞/다음 찾은 곳</dd>
         <dt>목차·책갈피</dt><dd>목차 버튼 또는 T · 책갈피 버튼 또는 B</dd>
         <dt>전체 화면</dt><dd>F 키 또는 ⛶ 버튼 · 화면 위/아래 끝에 마우스 · 가운데 톡 = 메뉴</dd>

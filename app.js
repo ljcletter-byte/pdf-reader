@@ -387,7 +387,7 @@ function setTone(P) {
 /* ----------------------------------------------------------------- 상태 */
 const S = {
   pdf: null, n: 0, docId: 0, name: '', key: '',
-  aspect: 1 / 1.414,
+  aspect: 1 / 1.414, aspect0: 1 / 1.414,
   userMode: ['single', 'double'].includes(localStorage.getItem('reader.mode')) ? localStorage.getItem('reader.mode') : null,
   mode: 'double',
   spread: 0,   // 두 쪽 모드: 펼침 번호 (0 = 표지만 오른쪽)
@@ -555,7 +555,14 @@ function keepBase(num, e, key) {
 }
 // 페이지를 캔버스 크기에 맞춰(여백은 흰색) 그린다
 async function renderInto(page, cv) {
-  const tw = cv.width, th = cv.height;
+  const tw = cv.width, th = cv.height, n = page.pageNumber;
+  await cropCheck(page);
+  if (cropped(n)) {
+    const f = pageFit(page.getViewport({ scale: 1 }), n), k = Math.min(tw / f.bw, th / f.bh), c = cv.getContext('2d');
+    c.fillStyle = '#ffffff'; c.fillRect(0, 0, tw, th);
+    await page.render({ canvasContext: c, viewport: page.getViewport({ scale: k }), transform: [1, 0, 0, 1, Math.round(f.ox * k), Math.round(f.oy * k)] }).promise;
+    if (cropped(n)) return;          // 그리는 사이 통째로 보일 쪽으로 바뀌었으면 다시
+  }
   const vp1 = page.getViewport({ scale: 1 });
   const sc = Math.min(tw / vp1.width, th / vp1.height);
   const vp = page.getViewport({ scale: sc });
@@ -1038,6 +1045,8 @@ function endPointer(e, cancelled) {
   const tap = !P.moved && performance.now() - P.t0 < 450;
   if (tap && !cancelled) {
     if (T && S.turn === T) S.turn = null;
+    const link = !ANN.tool && linkHit(P.start, P.touch ? 7 : 2);
+    if (link) { followLink(link); requestDraw(); return; }
     const hit = annHit(P.start);                  // 칠한 곳을 누르면 넘기지 않고 메모 창
     if (hit) { openPop(hit.id); requestDraw(); return; }
     // 전체화면에서 페이지 가운데를 톡 = 메뉴 보이기/숨기기 (터치)
@@ -1128,7 +1137,7 @@ function hover(b) {
   }
   canvas.classList.toggle('grab', !!(b && Z.k <= 1.001 && zoneDir(b) && canTurn(zoneDir(b))));
   canvas.classList.toggle('pan', Z.k > 1.001);
-  canvas.classList.toggle('onmark', !!(b && !ANN.tool && annHit(b)));
+  canvas.classList.toggle('onmark', !!(b && !ANN.tool && (annHit(b) || linkHit(b))));
   const T = S.turn;
   if (found) {
     if (T && T.kind !== 'peek') return;
@@ -1203,6 +1212,7 @@ window.addEventListener('keydown', (e) => {
   if (ctrl && k === '0') { e.preventDefault(); zoomTo(1); return; }
   if (ctrl && (k === 'z' || k === 'Z')) { e.preventDefault(); annUndo(e.shiftKey); return; }
   if (ctrl && (k === 'y' || k === 'Y')) { e.preventDefault(); annUndo(true); return; }
+  if (ctrl && k.toLowerCase() === 'c' && !String(getSelection())) { e.preventDefault(); setTool('cp'); return; }
   if (ctrl || e.altKey) return;
   if (k === 'Delete' && ANN.edit) { e.preventDefault(); $('#annDel').click(); return; }
   if (k === 'ArrowDown' || k === 'ArrowUp') {
@@ -1226,6 +1236,8 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'p' || k === 'P') setTool(ANN.tool === 'pen' ? null : 'pen');
   else if (k === 'e' || k === 'E') setTool(ANN.tool === 'er' ? 'pen' : 'er');
   else if (k === 'm' || k === 'M') setTool(ANN.tool === 'memo' ? null : 'memo');
+  else if (k === 'c' || k === 'C') setTool(ANN.tool === 'cp' ? null : 'cp');
+  else if (k === 'w' || k === 'W') setCrop(!CROP);
   else if (k === ',') sentenceStep(-1);
   else if (k === '.') sentenceStep(1);
   else if (k === '+' || k === '=') { if (lensActive()) setLensScale(lens.scale * 1.15); else zoomStep(1); }
@@ -1472,13 +1484,14 @@ function syncSettings() {
   for (const b of document.querySelectorAll('[data-theme]')) b.classList.toggle('on', b.dataset.theme === CFG.theme);
   for (const b of document.querySelectorAll('[data-ui]')) b.classList.toggle('on', +b.dataset.ui === CFG.ui);
   for (const c of document.querySelectorAll('[data-cfg]')) c.checked = !!CFG[c.dataset.cfg];
-  updateUI();
+  updateUI(); syncCrop(); backupUi();
 }
 $('#settings').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.theme) { CFG.theme = b.dataset.theme; saveCfg(); applyCfg(); }
   else if (b.dataset.ui) { CFG.ui = +b.dataset.ui; saveCfg(); applyCfg(); }
   else if (b.dataset.mode) chooseMode(b.dataset.mode);
+  else if (b.dataset.crop) setCrop(b.dataset.crop === '1');
   syncSettings();
 });
 $('#settings').addEventListener('change', (e) => {
@@ -1558,14 +1571,7 @@ async function buildToc(doc, id) {
     if ($('#annList').hidden && $('#findList').hidden) sideTab(S.bm.size ? 'bm' : 'toc');
     return;
   }
-  const pageOf = async (dest) => {
-    try {
-      if (typeof dest === 'string') dest = await doc.getDestination(dest);
-      if (!Array.isArray(dest)) return 0;
-      const ref = dest[0];
-      return typeof ref === 'number' ? ref + 1 : (await doc.getPageIndex(ref)) + 1;
-    } catch (_) { return 0; }
-  };
+  const pageOf = (dest) => destPage(doc, dest);
   const build = async (items, depth) => {
     const ul = document.createElement('ul');
     for (const it of items) {
@@ -1642,7 +1648,7 @@ function savePos() {
   clearTimeout(posTimer);
   posTimer = setTimeout(() => {
     try {
-      localStorage.setItem(posKey(), JSON.stringify({ p: firstVisible(), m: S.userMode, bm: [...S.bm], t: Date.now() }));
+      localStorage.setItem(posKey(), JSON.stringify({ p: firstVisible(), m: S.userMode, bm: [...S.bm], t: Date.now(), cr: CROP ? { l: CROP.l, t: CROP.t, w: CROP.w, h: CROP.h } : undefined }));
       pruneBooks();
     } catch (_) { /* 저장 공간 부족 등 */ }
   }, 300);
@@ -1705,11 +1711,13 @@ async function openPdf(data, name, size, opt) {
     S.docId++;
     S.pdf = doc; S.n = doc.numPages; S.name = name || '';
     S.key = `${name || ''}|${size || 0}|${doc.numPages}`;
-    S.aspect = vp.width / vp.height;
+    S.aspect = S.aspect0 = vp.width / vp.height; CROP = null; LINKS.clear();
     S.spread = 0; S.page = 1; S.turn = null; S.texKey = '';
     stopGlide(); Z.k = 1; Z.x = 0; Z.y = 0; updateZoomUi();
     const rec = loadPos();
     S.bm = new Set(rec && Array.isArray(rec.bm) ? rec.bm.filter((p) => p >= 1 && p <= S.n) : []);
+    CROP = rec && savedCrop(rec.cr);
+    if (CROP) S.aspect = S.aspect0 * CROP.w / CROP.h;
     if (rec && (rec.m === 'single' || rec.m === 'double')) S.userMode = rec.m;
     document.title = (name ? name + ' — ' : '') + '책장 PDF 리더';
     $('#docTitle').textContent = name || '';
@@ -1726,7 +1734,8 @@ async function openPdf(data, name, size, opt) {
       jump(resume);
       toast(`지난번에 보던 ${resume}쪽부터 이어서 엽니다.`, 6000, { label: '처음부터', fn: () => jump(1) });
     }
-    prefetch();
+    prefetch(); syncCrop();
+    setTimeout(() => { if (S.pdf === doc) backupNudge(); }, 7000);
     if (opt && opt.keep) {
       Lib.keep({ id: annKey(fp, bytes, doc.numPages), name: name || '', size: size || 0, n: doc.numPages, bytes, locked }, held)
         .then((r) => { if (r && !r.thumb && !locked) setTimeout(() => { if (S.pdf === doc) makeThumb(doc, r.id); }, 700); });
@@ -1794,6 +1803,252 @@ window.addEventListener('drop', (e) => {
   const f = [...(e.dataTransfer.files || [])].find((x) => /\.pdf$/i.test(x.name) || x.type === 'application/pdf' || /\.json$/i.test(x.name));
   if (f) openFile(f); else toast('PDF 파일만 열 수 있습니다.');
 });
+
+/* ------------------------------------------------------- 여백 줄이기
+ * 좌표는 두 가지. "원래" = 여백까지 포함한 쪽 기준(저장·내보내기는 언제나 이것), "보기" = 지금 화면에 보이는 칸 기준(ANN.list·글자·링크).
+ * CROP = { l:[짝수쪽, 홀수쪽 왼쪽 끝], t, w, h } 는 원래 기준의 0..1. 여백 밖에 내용이나 표시가 있는 쪽(full)은 자르지 않고 통째로 보여 준다. */
+let CROP = null;
+const fitIn = (vp, asp) => {
+  const wide = vp.width / vp.height >= asp, bw = wide ? vp.width : vp.height * asp, bh = wide ? vp.width / asp : vp.height;
+  return { bw, bh, ox: (bw - vp.width) / 2, oy: (bh - vp.height) / 2 };
+};
+const cropped = (n) => !!CROP && !CROP.full.has(n);
+// 쪽을 책 칸에 맞추는 방법: 칸 크기(bw×bh)와 그 안에서 쪽이 놓이는 자리(ox, oy). 자른 쪽은 oy, ox 가 음수
+function pageFit(vp, n) {
+  if (!cropped(n)) return fitIn(vp, S.aspect);
+  const g = fitIn(vp, S.aspect0), C = CROP;
+  return { bw: g.bw * C.w, bh: g.bh * C.h, ox: g.ox - C.l[n & 1] * g.bw, oy: g.oy - C.t * g.bh };
+}
+// 원래 → 보기: u' = u·a + b, v' = v·c + d
+function viewMap(n) {
+  const C = CROP;
+  if (!C) return null;
+  if (!C.full.has(n)) return { a: 1 / C.w, b: -C.l[n & 1] / C.w, c: 1 / C.h, d: -C.t / C.h };
+  const p = C.full.get(n), g = fitIn(p, S.aspect0), k = fitIn(p, S.aspect);
+  return { a: g.bw / k.bw, b: (k.ox - g.ox) / k.bw, c: g.bh / k.bh, d: (k.oy - g.oy) / k.bh };
+}
+function mapMark(m, M, round) {
+  const X = (u) => u * M.a + M.b, Y = (v) => v * M.c + M.d, f = round ? (x) => +clamp(x).toFixed(5) : (x) => x, o = { ...m };
+  if (m.r) o.r = m.r.map((r) => [f(X(r[0])), f(Y(r[1])), f(X(r[2])), f(Y(r[3]))]);
+  if (m.t === 'memo') { o.x = f(X(m.x)); o.y = f(Y(m.y)); }
+  if (m.s) {
+    const q = round ? (x) => Math.round(clamp(x, 0, IQ)) : (x) => x;
+    o.w = round ? +(m.w * M.a).toFixed(6) : m.w * M.a;
+    o.s = m.s.map((v, i) => (i % 3 === 2 ? v : q(i % 3 ? v * M.c + M.d * IQ : v * M.a + M.b * IQ)));
+  }
+  return o;
+}
+const toView = (m) => { const M = viewMap(m.p); return M ? mapMark(m, M) : m; };
+const toFull = (m) => { const M = viewMap(m.p); return M ? mapMark(m, { a: 1 / M.a, b: -M.b / M.a, c: 1 / M.c, d: -M.d / M.c }, true) : m; };
+// 보기 기준이 바뀔 때: 표시와 되돌리기 기록을 원래 기준으로 옮겼다가(change 실행) 새 기준으로
+function remap(only, change) {
+  const each = (fn) => {
+    const g = (m) => (m && (!only || m.p === only) ? fn(m) : m), op = (ops) => ops.map((o) => ({ id: o.id, a: g(o.a), b: g(o.b) }));
+    ANN.list = ANN.list.map(g); ANN.undo = ANN.undo.map(op); ANN.redo = ANN.redo.map(op);
+    if (ANN.edit) ANN.edit.before = g(ANN.edit.before);
+  };
+  each(toFull); change(); each(toView);
+}
+function makeFull(n, vp) {
+  if (!cropped(n)) return;
+  remap(n, () => CROP.full.set(n, { width: vp.width, height: vp.height }));
+  textCache.delete(n); textData.delete(n); FIND.hi.delete(n); LINKS.delete(n);
+  const e = cache.get(n), h = hiCache.get(n);
+  if (e) { e.key = ''; freeBase(e); }
+  if (h) h.key = '';
+  annChanged([n], true);
+}
+// 쪽을 처음 그리거나 읽기 전에 한 번: 잘릴 내용이 있는 쪽인지
+async function cropCheck(page) {
+  const C = CROP, n = page.pageNumber;
+  if (!C || C.full.has(n) || C.ok.has(n)) return;
+  if (!C.wait.has(n)) C.wait.set(n, (async () => {
+    let out = false;
+    try {
+      const b = await inkBox(page), l = C.l[n & 1], e = 0.004;
+      out = !!b && (b[0] < l - e || b[2] > l + C.w + e || b[1] < C.t - e || b[3] > C.t + C.h + e);
+    } catch (_) { out = true; }
+    if (C !== CROP) return;
+    if (out) makeFull(n, page.getViewport({ scale: 1 })); else C.ok.add(n);
+  })());
+  await C.wait.get(n);
+}
+// 여백 밖에 표시가 있는 쪽도 통째로 보여 줌
+async function cropMarks() {
+  const C = CROP, doc = S.pdf;
+  if (!C) return;
+  const bad = (x) => x < -0.003 || x > 1.003, pages = new Set();
+  for (const m of ANN.list) {
+    if (C.full.has(m.p) || pages.has(m.p)) continue;
+    if (m.t === 'memo' ? bad(m.x) || bad(m.y) : m.t === 'ink' ? m.s.some((v, i) => i % 3 !== 2 && bad(v / IQ)) : m.r.some((r) => r.some(bad))) pages.add(m.p);
+  }
+  for (const n of pages) {
+    try { const pg = await doc.getPage(n); if (C !== CROP || doc !== S.pdf) return; makeFull(n, pg.getViewport({ scale: 1 })); } catch (_) { /* 못 읽는 쪽 */ }
+  }
+}
+// 내용이 있는 범위를 원래 기준 [왼, 위, 오른, 아래]로. 빈 쪽은 null. 작게 그려서 바탕색과 다른 점을 찾음
+async function inkBox(page) {
+  const v1 = page.getViewport({ scale: 1 }), vp = page.getViewport({ scale: 360 / Math.max(v1.width, v1.height * 0.7) });
+  const c = document.createElement('canvas'), w = c.width = Math.max(1, Math.round(vp.width)), h = c.height = Math.max(1, Math.round(vp.height));
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.fillStyle = '#fff'; x.fillRect(0, 0, w, h);
+  await page.render({ canvasContext: x, viewport: vp }).promise;
+  const d = x.getImageData(0, 0, w, h).data; c.width = 0;
+  // 바탕색: 가장자리에서 가장 흔한 색
+  const votes = new Map(); let bg = [255, 255, 255], top = 0;
+  const vote = (i) => { const k = (d[i] >> 3 << 10) | (d[i + 1] >> 3 << 5) | d[i + 2] >> 3, n = (votes.get(k) || 0) + 1; votes.set(k, n); if (n > top) { top = n; bg = [d[i], d[i + 1], d[i + 2]]; } };
+  for (let i = 0; i < w; i++) { vote(i * 4); vote(((h - 1) * w + i) * 4); }
+  for (let j = 0; j < h; j++) { vote(j * w * 4); vote((j * w + w - 1) * 4); }
+  let a = w, b = h, r = -1, t = -1;
+  for (let j = 0, i = 0; j < h; j++) for (let k = 0; k < w; k++, i += 4) {
+    if (Math.abs(d[i] - bg[0]) + Math.abs(d[i + 1] - bg[1]) + Math.abs(d[i + 2] - bg[2]) < 60) continue;
+    if (k < a) a = k; if (k > r) r = k; if (j < b) b = j; if (j > t) t = j;
+  }
+  if (r < 0) return null;
+  const g = fitIn(v1, S.aspect0), U = (k) => (g.ox + k / w * v1.width) / g.bw, V = (j) => (g.oy + j / h * v1.height) / g.bh;
+  return [U(a), V(b), U(r + 1), V(t + 1)];
+}
+const newCrop = (o) => ({ l: o.l, t: o.t, w: o.w, h: o.h, full: new Map(), ok: new Set(), wait: new Map() });
+// 저장해 둔 값은 형식을 확인하고 씀
+function savedCrop(o) {
+  const n = (x, a, b) => Number.isFinite(x) && x >= a && x <= b;
+  return o && Array.isArray(o.l) && n(o.w, 0.2, 1) && n(o.h, 0.2, 1) && n(o.t, 0, 1.001 - o.h) && n(o.l[0], 0, 1.001 - o.w) && n(o.l[1], 0, 1.001 - o.w) ? newCrop(o) : null;
+}
+// 책 전체에서 몇 쪽을 골라 여백을 잼. 줄일 것이 없으면 null
+async function measureCrop(doc) {
+  const N = doc.numPages, pick = new Set(), from = N > 3 ? 2 : 1, to = N > 3 ? N - 1 : N, k = Math.min(14, to - from + 1);
+  for (let i = 0; i < k; i++) { let n = Math.round(from + (to - from) * (k > 1 ? i / (k - 1) : 0)); if (pick.has(n) && n < to) n++; pick.add(n); }
+  const box = [[], []]; let whole = 0, bad = 0;
+  for (const n of pick) {
+    const b = await inkBox(await doc.getPage(n)).catch(() => null);
+    if (doc !== S.pdf) return null;
+    if (!b) continue;
+    if (b[2] - b[0] > 0.97 && b[3] - b[1] > 0.97) { bad++; continue; }      // 쪽 가득한 그림
+    whole++; box[n & 1].push(b);
+  }
+  if (!whole || bad > whole) return null;
+  // 몇 쪽(15%까지)만 유난히 가장자리로 나가 있으면 그 쪽은 빼고 잼 (그런 쪽은 통째로 보여 주므로 잘리지 않음)
+  const edge = (a, i, s) => { const v = a.map((b) => b[i] * s).sort((x, y) => x - y), k = Math.max(v.length >= 5 ? 1 : 0, Math.floor(v.length * 0.15)); let j = 0; while (j < k && v[k] - v[j] > 0.025) j++; return v[j] * s; };
+  const lo = (a, i) => edge(a, i, 1), hi = (a, i) => edge(a, i, -1), all = [...box[0], ...box[1]];
+  const side = box.map((a) => (a.length ? [lo(a, 0), hi(a, 2)] : [lo(all, 0), hi(all, 2)]));
+  const w = Math.min(1, Math.max(0.3, ...side.map((s) => s[1] - s[0] + 0.036))), t0 = lo(all, 1), t1 = hi(all, 3), h = Math.min(1, Math.max(0.3, t1 - t0 + 0.03));
+  if (w > 0.95 && h > 0.95) return null;
+  const f = (x) => +x.toFixed(4);
+  return newCrop({ w: f(w), h: f(h), t: f(clamp((t0 + t1) / 2 - h / 2, 0, 1 - h)), l: side.map((s) => f(clamp((s[0] + s[1]) / 2 - w / 2, 0, 1 - w))) });
+}
+function applyCrop(C) {
+  closePop(); finishNow(); S.turn = null; stopGlide();
+  if (ANN.drag && ANN.drag.kind) annUp(null, true);
+  if (lens.latched) setLens(false);
+  remap(0, () => { CROP = C; S.aspect = C ? S.aspect0 * C.w / C.h : S.aspect0; });
+  S.docId++;                          // 그리던 것을 모두 버림
+  textCache.clear(); textData.clear(); LINKS.clear(); FIND.hi.clear(); clearHi(); clearCache();
+  S.texKey = ''; Z.k = 1; Z.x = Z.y = 0; updateZoomUi();
+  layout(); updateUI(); annChanged(null, true);
+  for (const p of visiblePages()) getText(p).then(requestDraw).catch(() => {});
+  prefetch(); cropMarks(); savePos(); buildToc(S.pdf, S.docId);
+}
+let cropBusy = false;
+async function setCrop(on) {
+  if (!S.pdf || cropBusy || on === !!CROP) { syncCrop(); return; }
+  if (!on) { applyCrop(null); toast('쪽을 원래대로 보여 줍니다.', 2200); return; }
+  const doc = S.pdf;
+  cropBusy = true; loading(true, '여백을 재는 중…');
+  let C = null;
+  try { C = await measureCrop(doc); } catch (err) { console.warn('crop', err); } finally { cropBusy = false; loading(false); }
+  if (doc !== S.pdf) return;
+  if (!C) { syncCrop(); toast('이 책은 줄일 여백이 거의 없습니다.', 3500); return; }
+  applyCrop(C);
+  toast('여백을 줄여 글자를 크게 보여 줍니다. 가장자리에 내용이 있는 쪽은 그대로 둡니다.', 5000, { label: '원래대로', fn: () => setCrop(false) });
+}
+function syncCrop() { for (const b of document.querySelectorAll('[data-crop]')) { b.classList.toggle('on', (b.dataset.crop === '1') === !!CROP); b.disabled = !S.pdf; } }
+
+/* --------------------------------------------------- PDF 안의 링크 */
+const LINKS = new Map();       // 쪽 → [{ r, dest, act, url }] (읽는 중이면 null)
+async function loadLinks(n) {
+  const doc = S.pdf, id = S.docId;
+  LINKS.set(n, null);
+  try {
+    const pg = await doc.getPage(n);
+    await cropCheck(pg);
+    const as = await pg.getAnnotations();
+    if (id !== S.docId) return;
+    const vp = pg.getViewport({ scale: 1 }), g = pageFit(vp, n), out = [];
+    for (const a of as) {
+      if (a.subtype !== 'Link' || !(a.dest || a.url || a.action) || !Array.isArray(a.rect)) continue;
+      const [x0, y0, x1, y1] = vp.convertToViewportRectangle(a.rect);
+      const r = [(g.ox + Math.min(x0, x1)) / g.bw, (g.oy + Math.min(y0, y1)) / g.bh, (g.ox + Math.max(x0, x1)) / g.bw, (g.oy + Math.max(y0, y1)) / g.bh];
+      if (r[2] > r[0] && r[3] > r[1]) out.push({ r, dest: a.dest, act: a.action, url: a.url });
+    }
+    LINKS.set(n, out);
+    if (out.length) requestDraw();
+  } catch (_) { if (id === S.docId) LINKS.set(n, []); }
+}
+function linkHit(b, pad) {
+  const at = pageAt(b), list = at && LINKS.get(at.p), k = (pad || 2) / Z.k;
+  return (list && list.find(({ r }) => b.x >= at.x0 + r[0] * S.W - k && b.x <= at.x0 + r[2] * S.W + k && b.y >= r[1] * S.H - k && b.y <= r[3] * S.H + k)) || null;
+}
+// 누를 수 있는 곳을 옅은 밑줄로 알림
+function drawLinks(c) {
+  if (!S.pdf || ANN.tool || (S.turn && S.turn.kind !== 'peek')) return;
+  const v = view();
+  c.fillStyle = annDark() ? 'rgba(120, 175, 255, .75)' : 'rgba(40, 95, 215, .5)';
+  for (const [p, x0] of [[v.left, -S.W], [v.right, 0]]) {
+    if (!p) continue;
+    if (!LINKS.has(p)) { loadLinks(p); continue; }
+    for (const { r } of LINKS.get(p) || []) {
+      const [ax] = bookToScreen(x0 + clamp(r[0]) * S.W, 0), [bx, by] = bookToScreen(x0 + clamp(r[2]) * S.W, clamp(r[3]) * S.H);
+      c.fillRect(ax, by - 1, bx - ax, 1.4);
+    }
+  }
+}
+async function destPage(doc, dest) {
+  try {
+    if (typeof dest === 'string') dest = await doc.getDestination(dest);
+    if (!Array.isArray(dest)) return 0;
+    return typeof dest[0] === 'number' ? dest[0] + 1 : (await doc.getPageIndex(dest[0])) + 1;
+  } catch (_) { return 0; }
+}
+async function followLink(L) {
+  const doc = S.pdf, from = firstVisible();
+  if (L.url) {
+    let u = null; try { u = new URL(L.url); } catch (_) { /* 잘못된 주소 */ }
+    if (!u || !['http:', 'https:', 'mailto:'].includes(u.protocol)) { toast('열 수 없는 링크입니다.', 2500); return; }
+    const s = u.href;
+    toast('바깥으로 나가는 링크: ' + (s.length > 110 ? s.slice(0, 110) + '…' : s), 12000, { label: '열기', fn: () => window.open(s, '_blank', 'noopener,noreferrer') });
+    return;
+  }
+  const n = L.dest ? await destPage(doc, L.dest) : { NextPage: from + (S.mode === 'double' ? 2 : 1), PrevPage: from - 1, FirstPage: 1, LastPage: S.n }[L.act] || 0;
+  if (doc !== S.pdf) return;
+  if (n < 1 || n > S.n) { toast('이 링크가 가리키는 쪽을 찾지 못했습니다.', 2500); return; }
+  if (visiblePages().includes(n)) { toast(`${n}쪽은 지금 보고 있는 쪽입니다.`, 2000); return; }
+  jump(n);
+  toast(`${n}쪽으로 왔습니다.`, 12000, { label: `${from}쪽으로 돌아가기`, fn: () => jump(from) });
+}
+
+/* --------------------------------------------------------- 글자 복사 */
+const tidy = (s) => s.replace(/\s+/g, ' ').trim();
+async function copyText(text, done) {
+  if (!text) return;
+  const fine = () => toast(done, 3500);
+  const again = async () => { try { await navigator.clipboard.writeText(text); fine(); } catch (_) { if (oldCopy(text)) fine(); else toast('이 브라우저에서는 복사할 수 없습니다.', 3000); } };
+  try { await navigator.clipboard.writeText(text); fine(); }
+  catch (_) { if (oldCopy(text)) fine(); else toast('[복사하기]를 한 번 더 눌러 주세요.', 12000, { label: '복사하기', fn: again }); }   // 아이패드는 누른 직후에만 복사를 허락함
+}
+function oldCopy(text) {
+  const t = document.createElement('textarea'), was = document.activeElement;
+  t.value = text; t.readOnly = true; t.style.cssText = 'position:fixed;top:0;left:0;opacity:0;font-size:16px';
+  document.body.append(t); t.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch (_) { /* 막힌 브라우저 */ }
+  t.remove(); if (was && was.focus) was.focus({ preventScroll: true });
+  return ok;
+}
+const brief = (s) => (s.length > 40 ? s.slice(0, 40) + '…' : s);
+function copyMarks() {
+  const rows = ANN.list.filter((m) => m.t !== 'ink' && (m.q || m.n)).sort(byPos);
+  if (!rows.length) { toast('복사할 글이 없습니다.', 2000); return; }
+  copyText(rows.map((m) => `[${m.p}쪽] ${m.q || '(' + KINDS[m.t] + ')'}` + (m.n ? `\n  → ${m.n.replace(/\n/g, '\n    ')}` : '')).join('\n'), `표시한 글 ${rows.length}개를 복사했습니다. 메모장이나 문서에 붙여 넣으세요.`);
+}
 
 /* ---------------------------------------------------- 책장: 연 책 보관
  * 이 기기의 브라우저 저장소(IndexedDB)에 PDF 를 담아 두고 첫 화면에서 바로 연다. 밖으로 보내지 않는다.
@@ -2425,18 +2680,14 @@ function getText(n) {
   if (!p) { p = extractText(n); textCache.set(n, p); p.catch(() => textCache.delete(n)); }
   return p;
 }
-function pageFit(vp) {
-  let bw, bh;
-  if (vp.width / vp.height >= S.aspect) { bw = vp.width; bh = vp.width / S.aspect; } else { bh = vp.height; bw = vp.height * S.aspect; }
-  return { bw, bh, ox: (bw - vp.width) / 2, oy: (bh - vp.height) / 2 };
-}
 async function extractText(n) {
   const id = S.docId;
   const page = await S.pdf.getPage(n);
   const tc = await page.getTextContent();
   const vp = page.getViewport({ scale: 1 });
   // 페이지가 책 칸 안에 어떻게 맞춰졌는지(여백) 계산 → 0..1 좌표로 정규화
-  const { bw, bh, ox, oy } = pageFit(vp);
+  await cropCheck(page);
+  const { bw, bh, ox, oy } = pageFit(vp, n);
   let str = '';
   const items = [];
   for (const it of tc.items) {
@@ -2660,6 +2911,7 @@ function drawOverlay() {
   octx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
   drawMarks(octx, bookToScreen, false);
   drawFind(octx, bookToScreen);
+  drawLinks(octx);
   drawHighlight(octx, bookToScreen);
   updateRibbon();
 }
@@ -2785,6 +3037,7 @@ const Marks = (() => {
         return (await tx('readonly', (st) => st.getAll(IDBKeyRange.bound([k, 0], [k, 1e9])))).flatMap((r) => r.marks);
       } catch (err) { console.warn('marks load failed', err); api.down = true; return []; }
     },
+    async all() { await recover(); return tx('readonly', (st) => st.getAll()).then((a) => a || []); },
     guard() {
       const a = [...new Map([...writing, ...pend]).values()];
       if (a.length) try { localStorage.setItem(mine, JSON.stringify(a)); } catch (_) { /* 자리가 없으면 어쩔 수 없음 */ }
@@ -2804,12 +3057,13 @@ function annSave(pages) {
   if (!ANN.key) return;
   if (WEB_VER && !ANN.kept && navigator.storage && navigator.storage.persist) { ANN.kept = true; navigator.storage.persist().catch(() => {}); }   // 브라우저가 임의로 지우지 않게 부탁
   if (Marks.down) saveOld();
-  else for (const p of pages) Marks.put(ANN.key, p, marksOn(p));
+  else for (const p of pages) Marks.put(ANN.key, p, marksOn(p).map(toFull));
+  if (!stamp(BK_NEED)) setStamp(BK_NEED, Date.now());
 }
 // 보관함을 쓸 수 없는 브라우저: 예전처럼 localStorage 에 (다음에 보관함이 열리면 옮겨짐)
 function saveOld() {
   try {
-    if (ANN.list.length) localStorage.setItem(ANN.key, JSON.stringify(ANN.list));
+    if (ANN.list.length) localStorage.setItem(ANN.key, JSON.stringify(ANN.list.map(toFull)));
     else localStorage.removeItem(ANN.key);
     ANN.full = false;
   } catch (_) {
@@ -2818,13 +3072,13 @@ function saveOld() {
   }
 }
 // 다른 곳에서 온 표시(파일·저장소)는 형식을 확인하고 받아들임
-function cleanMark(m) {
+function cleanMark(m, pages = S.n) {
   if (!m || typeof m !== 'object' || !Object.hasOwn(KINDS, m.t)) return null;
   const set = m.t === 'ink' ? INKS : COLORS;
   const f = (v) => (Number.isFinite(v) ? clamp(v) : null);
   const o = { id: String(m.id || newId()).slice(0, 40), p: Math.round(m.p), t: m.t, c: Object.hasOwn(set, m.c) ? m.c : Object.keys(set)[0],
     n: String(m.n || '').slice(0, 5000), q: String(m.q || '').slice(0, 1000), d: +m.d || Date.now(), m: +m.m || +m.d || Date.now() };
-  if (!(o.p >= 1 && o.p <= S.n)) return null;
+  if (!(o.p >= 1 && o.p <= pages)) return null;
   if (m.t === 'memo') { o.x = f(m.x); o.y = f(m.y); return o.x == null || o.y == null ? null : o; }
   if (m.t === 'ink') {
     const s = Array.isArray(m.s) ? m.s.slice(0, INK_MAX + 6) : [];
@@ -2838,11 +3092,11 @@ function cleanMark(m) {
   return o.r.length ? o : null;
 }
 const annKey = (fp, size, n) => `reader.ann:${fp}|${size || 0}|${n}`;
-const cleanAll = (a) => a.map(cleanMark).filter(Boolean);
+const cleanAll = (a) => a.map((m) => cleanMark(m)).filter(Boolean);
 function annLoad(fp, size, saved) {
   ANN.key = annKey(fp, size, S.n);
   ANN.fp = fp; ANN.undo = []; ANN.redo = []; ANN.ver.clear(); ANN.drag = null;
-  ANN.list = cleanAll(saved);
+  ANN.list = cleanAll(saved).map(toView);
   // 예전 판(또는 보관함을 못 쓰던 때)이 localStorage 에 남긴 표시를 옮김. 옮겨진 것을 확인한 뒤에만 지움
   let old = [];
   try { old = JSON.parse(localStorage.getItem(ANN.key) || '[]'); } catch (_) { /* 깨진 기록 */ }
@@ -2850,6 +3104,7 @@ function annLoad(fp, size, saved) {
   const ops = mergeMarks(old);
   if (ops.length) annDo(ops, true); else annChanged(null, true);
   if (old.length && !Marks.down) moveOld(ANN.key, cleanAll(old).map((m) => m.id));
+  cropMarks();
 }
 async function moveOld(key, ids) {
   if (!(await Marks.flush())) return;
@@ -2868,9 +3123,9 @@ async function annSync(ping) {
   if (j.k !== ANN.key || Marks.down) return;
   if (busy()) { later(); return; }
   const pages = new Set(ANN.list.map((m) => m.p));
-  ANN.list = cleanAll(got); ANN.undo = []; ANN.redo = [];
+  ANN.list = cleanAll(got).map(toView); ANN.undo = []; ANN.redo = [];
   for (const m of ANN.list) pages.add(m.p);
-  annChanged(pages, true);
+  annChanged(pages, true); cropMarks();
 }
 
 const bumpPage = (p) => ANN.ver.set(p, (ANN.ver.get(p) || 0) + 1);
@@ -3243,16 +3498,18 @@ function annBuild(D) {
   const d = textData.get(D.p);
   if (ANN.tool !== 'box') {
     if (!d) return null;
+    D.text = '';
     const s = charAt(d, D.a);
     if (s && s.far < 0.9) {
       const t = charAt(d, D.b);
       let a = s.edge, b = t.edge;
       if (a > b) [a, b] = [b, a];
       if (a === b) { a = s.i; b = s.i + 1; }
-      const r = rectsFor(d, a, b);
+      const r = rectsFor(d, a, b); D.text = tidy(d.str.slice(a, b));
       return r.length ? { ...base, t: ANN.tool === 'ul' ? 'ul' : 'hl', r, q: d.str.slice(a, b).replace(/\s+/g, ' ').trim().slice(0, 1000) } : null;
     }
   }
+  if (ANN.tool === 'cp') return null;
   // 글자가 없는 곳(스캔한 쪽·그림): 네모로
   const r = [Math.min(D.a.u, D.b.u), Math.min(D.a.v, D.b.v), Math.max(D.a.u, D.b.u), Math.max(D.a.v, D.b.v)].map((x) => +x.toFixed(5));
   return r[2] - r[0] > 0.004 && r[3] - r[1] > 0.002 ? { ...base, t: 'box', r: [r] } : null;
@@ -3263,6 +3520,11 @@ async function annUp(e, cancelled) {
   if (cancelled) { ANN.drag = null; requestDraw(); return; }
   if (!D.moved) {
     ANN.drag = null;
+    if (ANN.tool === 'cp') {              // 톡 누르면 그 문장 전체
+      const d = await getText(D.p).catch(() => null), c = d && charAt(d, D.a), s = c && c.far < 0.9 && d.sents.find((x) => c.i >= x.s && c.i < x.e);
+      if (s) copyText(tidy(s.text), `한 문장을 복사했습니다: ${brief(tidy(s.text))}`); else toast('복사할 글자 위를 끌거나 문장을 눌러 주세요.', 2500);
+      requestDraw(); return;
+    }
     const hit = annHit(D.start);
     if (hit) openPop(hit.id);
     else if (ANN.tool === 'memo') {
@@ -3278,6 +3540,12 @@ async function annUp(e, cancelled) {
   if (ANN.drag === D) ANN.drag = null;
   if (id !== S.docId || !ANN.tool) return;
   const m = annBuild(D);
+  if (ANN.tool === 'cp') {
+    requestDraw();
+    if (m) copyText(D.text, `복사했습니다: ${brief(D.text)}`);
+    else toast((textData.get(D.p) || { items: [] }).items.length ? '글자 위에서 끌어 주세요.' : '이 쪽은 글자 정보가 없어(스캔한 쪽 등) 복사할 수 없습니다.', 3500);
+    return;
+  }
   if (!m) { requestDraw(); return; }
   // 이미 칠한 곳을 또 칠하면 겹쳐 쌓지 않음 (겹치면 하나를 지워도 남아 보임)
   const near = marksOn(m.p).filter((x) => x.t === m.t);
@@ -3314,7 +3582,8 @@ function setTool(t) {
     ANN.last = t; localStorage.setItem('reader.annTool', t);
     if (isInk(t)) {
       if (!ANN.inkHinted) { ANN.inkHinted = true; toast('쪽 위에 그대로 쓰면 됩니다 · 지우개는 닿은 글씨나 형광펜을 통째로 지웁니다 · 저절로 저장됩니다', 5000); }
-    } else if (!ANN.hinted) { ANN.hinted = true; toast('글자 위를 끌면 칠해집니다 · 칠한 곳을 누르면 색 바꾸기·메모·지우기 · Esc = 끝내기', 5000); }
+    } else if (t === 'cp') toast('복사할 글자 위를 끌거나, 문장을 한 번 누르세요 · Esc = 끝내기', 4000);
+    else if (!ANN.hinted) { ANN.hinted = true; toast('글자 위를 끌면 칠해집니다 · 칠한 곳을 누르면 색 바꾸기·메모·지우기 · Esc = 끝내기', 5000); }
   }
   annCtl.hidden = !t;
   document.body.classList.toggle('ann-on', !!t);
@@ -3361,7 +3630,7 @@ function openPop(id, fresh) {
   closePop();
   const m = markOf(id); if (!m) return;
   ANN.edit = { id, before: JSON.parse(JSON.stringify(m)), fresh: !!fresh };
-  annText.value = m.n;
+  annText.value = m.n; $('#annCopy').hidden = !m.q;
   $('#annKind').textContent = KINDS[m.t];
   annPop.hidden = false;
   syncPop(); placePop(); requestDraw();
@@ -3418,6 +3687,7 @@ annPop.addEventListener('click', (e) => {
     if (ANN.edit.fresh) { annText.value = ''; closePop(); }
     else { Object.assign(m, ANN.edit.before); annDelete(m.id); }
   }
+  else if (b.id === 'annCopy') copyText(m.q, `복사했습니다: ${brief(m.q)}`);
   else if (b.id === 'annOk') closePop();
 });
 window.addEventListener('pagehide', () => { if (ANN.drag && ANN.drag.kind) annUp(null, true); closePop(); Marks.guard(); });
@@ -3426,7 +3696,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 /* ---- 쪽 옆 메모 상자 + 종이 위 메모 표시 */
 const hasNotes = () => ANN.list.some((m) => m.n);
 // 메모가 있으면 쪽 양옆에 메모 상자 자리를 남김 (넓은 화면에서만)
-function noteReserve() { return CFG.notes && S.pdf && S.cw >= 900 * (CFG.ui || 1) && hasNotes() ? 190 * (CFG.ui || 1) : 0; }
+function noteReserve() { return !CROP && CFG.notes && S.pdf && S.cw >= 900 * (CFG.ui || 1) && hasNotes() ? 190 * (CFG.ui || 1) : 0; }
 /* 도구 막대 자리: 왼쪽·위·오른쪽. 정하지 않았으면 쪽 왼쪽에 빈자리가 있을 때 왼쪽, 없으면(휴대폰) 위쪽 */
 const ANN_POS = ['left', 'top', 'right'];
 function placeAnnBar() {
@@ -3561,6 +3831,7 @@ function renderAnnList() {
   for (const m of ANN.list) if (m.t === 'ink') ink.set(m.p, (ink.get(m.p) || 0) + 1);
   const list = [...ANN.list.filter((m) => m.t !== 'ink' && (m.t !== 'memo' || m.n)), ...[...ink].map(([p, k]) => ({ t: 'ink', p, k }))].sort(byPos);
   for (const id of ['#savePdf', '#saveMarks']) $(id).disabled = !list.length;
+  $('#copyMarks').disabled = !ANN.list.some((m) => m.t !== 'ink' && (m.q || m.n));
   if (!list.length) { box.innerHTML = '<div class="empty">아직 표시가 없습니다.<br>위쪽 연필 버튼을 켜고 손글씨를 쓰거나 형광펜으로 글자 위를 끌어 보세요.</div>'; return; }
   const ul = document.createElement('ul');
   for (const m of list) {
@@ -3595,20 +3866,20 @@ function saveBlob(data, name, type) {
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 // 아이패드·아이폰: 공유 창 → "파일에 저장". 공유 창은 누른 직후에만 열 수 있어 단추를 한 번 더 누르게 함
-function deliver(data, name, type, done) {
+function deliver(data, name, type, done, after = () => {}) {
   let file = null;
   try { if (IS_IOS && navigator.canShare) file = new File([data], name, { type }); } catch (_) { /* 아래에서 내려받기 */ }
-  if (!file || !navigator.canShare({ files: [file] })) { saveBlob(data, name, type); toast(done, 7000); return; }
+  if (!file || !navigator.canShare({ files: [file] })) { saveBlob(data, name, type); toast(done, 7000); after(); return; }
   const share = async () => {
-    try { await navigator.share({ files: [file] }); toast('파일을 보냈습니다. "파일에 저장"을 골랐다면 파일 앱에 있습니다.', 6000); }
+    try { await navigator.share({ files: [file] }); after(); toast('파일을 보냈습니다. "파일에 저장"을 골랐다면 파일 앱에 있습니다.', 6000); }
     catch (err) {
       if (err && err.name === 'AbortError') toast('저장하지 않고 닫았습니다.', 8000, { label: '다시 저장', fn: share });
-      else saveBlob(data, name, type);
+      else { saveBlob(data, name, type); after(); }
     }
   };
   toast('파일이 준비되었습니다. [저장하기]를 누르고 "파일에 저장"을 고르세요.', 120000, { label: '저장하기', fn: share });
 }
-const marksPayload = () => ({ app: 'bookshelf-pdf-reader', v: 1, name: S.name, fp: ANN.fp, pages: S.n, marks: ANN.list });
+const marksPayload = () => ({ app: 'bookshelf-pdf-reader', v: 1, name: S.name, fp: ANN.fp, pages: S.n, marks: ANN.list.map(toFull) });
 function exportMarks() {
   closePop();
   if (!ANN.list.length) { toast('저장할 표시가 없습니다.'); return; }
@@ -3619,7 +3890,8 @@ function exportMarks() {
 function mergeMarks(arr) {
   const ops = [], seen = new Set(), now = new Map(ANN.list.map((m) => [m.id, m]));
   for (const raw of arr) {
-    const m = cleanMark(raw); if (!m || seen.has(m.id)) continue;
+    let m = cleanMark(raw); if (!m || seen.has(m.id)) continue;
+    m = toView(m);
     seen.add(m.id);
     const old = now.get(m.id);
     if (!old) ops.push({ id: m.id, a: null, b: m });
@@ -3629,21 +3901,22 @@ function mergeMarks(arr) {
 }
 async function importMarks(file) {
   closePop();
-  if (!S.pdf) { toast('먼저 표시를 넣을 PDF를 열어 주세요.'); return; }
   let j = null;
   try { j = JSON.parse(await file.text()); } catch (_) { /* 아래에서 안내 */ }
+  if (j && j.app === 'bookshelf-pdf-reader' && j.kind === 'backup') { await restoreBackup(j); return; }
+  if (!S.pdf) { toast('먼저 표시를 넣을 PDF를 열어 주세요.'); return; }
   if (!j || j.app !== 'bookshelf-pdf-reader' || !Array.isArray(j.marks)) { toast('이 리더에서 저장한 표시 파일이 아닙니다.', 5000); return; }
   if (j.fp !== ANN.fp && !window.confirm(`이 표시 파일은 다른 PDF("${j.name || '이름 없음'}")에서 만든 것 같습니다.\n지금 연 PDF에 넣으면 위치가 맞지 않을 수 있습니다. 그래도 넣을까요?`)) return;
   const ops = mergeMarks(j.marks);
   if (!ops.length) { toast('새로 넣을 표시가 없습니다(이미 모두 들어 있습니다).', 4000); return; }
-  annDo(ops);
+  annDo(ops); cropMarks();
   toast(`표시 ${ops.length}개를 불러왔습니다.`, 5000, { label: '되돌리기', fn: () => annUndo() });
 }
 async function buildPdf() {
   const list = ANN.list.filter((m) => m.t !== 'memo' || m.n), nums = [...new Set(list.map((m) => m.p))].sort((a, b) => a - b);
   const doc = S.pdf, src = await doc.getData(), pages = [];
   for (const p of nums) {
-    const page = await doc.getPage(p), vp = page.getViewport({ scale: 1 }), g = pageFit(vp);
+    const page = await doc.getPage(p), vp = page.getViewport({ scale: 1 }), g = pageFit(vp, p);
     const at = (u, v) => vp.convertToPdfPoint(u * g.bw - g.ox, v * g.bh - g.oy);
     pages.push({ ref: page.ref, marks: list.filter((m) => m.p === p && m.t !== 'ink').sort(byPos).map((m) => ({
       id: m.id, kind: m.t === 'box' ? 'hl' : m.t, color: markColor(m), note: m.n, time: m.m,
@@ -3683,8 +3956,86 @@ async function exportPdf() {
 }
 $('#savePdf').addEventListener('click', exportPdf);
 $('#saveMarks').addEventListener('click', exportMarks);
+$('#copyMarks').addEventListener('click', copyMarks);
 $('#loadMarks').addEventListener('click', () => $('#marksFile').click());
 $('#marksFile').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importMarks(f); });
+
+/* ------------------------------------------------------------- 백업
+ * 모든 책의 표시와 읽던 곳·책갈피를 파일 하나로. PDF 원본은 넣지 않는다. 불러올 때는 지우지 않고 합친다 */
+const BK_AT = 'reader.backupAt', BK_NEED = 'reader.backupNeed', BK_ASK = 'reader.backupAsk', DAY = 864e5;
+const stamp = (k) => { try { return +localStorage.getItem(k) || 0; } catch (_) { return 0; } };
+const setStamp = (k, v) => { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (_) { /* 자리 없음 */ } };
+const ymd = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const goodKey = (k) => typeof k === 'string' && k.length < 600 && /^reader\.ann:.*\|\d+\|[1-9]\d*$/s.test(k);
+function backupUi() { const t = stamp(BK_AT); $('#bkInfo').textContent = t ? `마지막 백업: ${ymd(t)}` : '아직 백업한 적이 없습니다.'; }
+async function gatherBackup() {
+  const books = {}, pos = {};
+  await Marks.flush();
+  for (const r of await Marks.all()) if (goodKey(r.k)) (books[r.k] = books[r.k] || []).push(...r.marks);
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    try {
+      if (k.startsWith('reader.pos:')) pos[k.slice(11)] = JSON.parse(localStorage.getItem(k));
+      else if (goodKey(k)) (books[k] = books[k] || []).push(...JSON.parse(localStorage.getItem(k)));      // 보관함을 못 쓰는 브라우저
+    } catch (_) { /* 깨진 기록 */ }
+  }
+  return { app: 'bookshelf-pdf-reader', kind: 'backup', v: 1, at: Date.now(), books, pos };
+}
+async function runBackup() {
+  closePop();
+  loading(true, '백업 파일을 만드는 중…');
+  let j = null;
+  try { j = await gatherBackup(); } catch (err) { console.warn('backup', err); } finally { loading(false); }
+  if (!j) { toast('보관해 둔 표시를 읽지 못해 백업하지 못했습니다. 앱을 다시 연 뒤 해 보세요.', 6000); return; }
+  const n = Object.values(j.books).filter((a) => a.length).length;
+  if (!n && !Object.keys(j.pos).length) { toast('아직 백업할 것이 없습니다.', 2500); return; }
+  deliver(JSON.stringify(j), `책장 백업 ${ymd(j.at)}.json`, 'application/json', `표시가 있는 책 ${n}권과 읽던 곳을 백업했습니다(다운로드 폴더). 다른 곳에도 복사해 두면 안전합니다.`,
+    () => { setStamp(BK_AT, j.at); if (stamp(BK_NEED) <= j.at) setStamp(BK_NEED, 0); backupUi(); });
+}
+async function restoreBackup(j) {
+  if (!j.books || typeof j.books !== 'object' || !j.pos || typeof j.pos !== 'object') { toast('백업 파일이 손상되었습니다.', 4000); return; }
+  const keys = Object.keys(j.books).filter((k) => goodKey(k) && Array.isArray(j.books[k]));
+  if (!window.confirm(`${j.at ? ymd(j.at) + '에 만든 ' : ''}백업을 불러올까요?\n표시가 있는 책 ${keys.length}권. 지금 있는 표시는 지우지 않고 합칩니다.\n(백업한 뒤에 지운 표시는 다시 나타날 수 있습니다)`)) return;
+  loading(true, '백업을 불러오는 중…');
+  let add = 0, places = 0, ok = true;
+  try {
+    for (const k of keys) {
+      const n = +k.slice(k.lastIndexOf('|') + 1), have = new Map((await Marks.load(k)).map((m) => [m.id, m])), touched = new Set();
+      if (Marks.down) { ok = false; break; }
+      for (const raw of j.books[k]) {
+        const m = cleanMark(raw, n), old = m && have.get(m.id);
+        if (!m || (old && old.m >= m.m)) continue;
+        if (old) touched.add(old.p);
+        have.set(m.id, m); touched.add(m.p); add++;
+      }
+      for (const p of touched) Marks.put(k, p, [...have.values()].filter((m) => m.p === p));
+      if (touched.size && !(await Marks.flush())) { ok = false; break; }
+    }
+    for (const [k, r] of Object.entries(j.pos)) {
+      if (k.length > 600 || !r || !(r.p >= 1) || !Number.isFinite(r.t)) continue;
+      const key = 'reader.pos:' + k; let old = null;
+      try { old = JSON.parse(localStorage.getItem(key)); } catch (_) { /* 깨진 기록 */ }
+      if (old && old.t >= r.t) continue;
+      const bm = [...new Set([...(old && Array.isArray(old.bm) ? old.bm : []), ...(Array.isArray(r.bm) ? r.bm : [])])].filter((x) => Number.isInteger(x) && x > 0);
+      localStorage.setItem(key, JSON.stringify({ p: Math.round(r.p), m: r.m === 'single' || r.m === 'double' ? r.m : null, bm, t: r.t, cr: r.cr })); places++;
+    }
+  } catch (err) { console.warn('restore', err); ok = false; } finally { loading(false); }
+  if (S.pdf && ANN.key) annSync(JSON.stringify({ k: ANN.key }));
+  renderShelf();
+  toast(ok ? `백업을 불러왔습니다. 표시 ${add}개, 읽던 곳 ${places}권. 같은 PDF를 열면 나타납니다.` : '일부만 불러왔습니다. 저장 공간을 확인한 뒤 다시 해 주세요.', 7000);
+}
+// 백업하지 않은 표시가 2주 넘게 쌓이면 책을 열 때 알림 (일주일에 한 번까지)
+function backupNudge() {
+  const need = stamp(BK_NEED), now = Date.now();
+  if (!need) { if (ANN.list.length && !stamp(BK_AT)) setStamp(BK_NEED, now); return; }
+  if (now - need < 14 * DAY || now - stamp(BK_ASK) < 7 * DAY) return;
+  setStamp(BK_ASK, now);
+  const at = stamp(BK_AT);
+  toast(at ? `백업한 지 ${Math.floor((now - at) / DAY)}일이 지났습니다. 필기와 메모는 이 기기에만 있습니다.` : '필기와 메모는 이 기기에만 있습니다. 파일로 백업해 두세요.', 12000, { label: '지금 백업', fn: runBackup });
+}
+$('#bkSave').addEventListener('click', runBackup);
+$('#bkLoad').addEventListener('click', () => $('#marksFile').click());
+backupUi();
 
 applyCfg();
 Lib.start();
@@ -3724,5 +4075,5 @@ if (WEB_VER) {
 }
 
 // 디버깅/테스트용
-window.__reader = { S, Z, CFG, curlGeometry, go, jump, cache, lens, RD, textData, getText, setZoom, applyCfg, hiCache, pageLayout, lensMoveLine, ANN, zoomTo, panBy, setTool, annDo, annUndo, bookToScreen, buildPdf, importMarks, openPdf, marksPayload, Marks, Lib, FIND, findRun, findStep, openFile, setInk };
+window.__reader = { S, Z, CFG, curlGeometry, go, jump, cache, lens, RD, textData, getText, setZoom, applyCfg, hiCache, pageLayout, lensMoveLine, ANN, zoomTo, panBy, setTool, annDo, annUndo, bookToScreen, buildPdf, importMarks, openPdf, marksPayload, crop: () => CROP, setCrop, LINKS, gatherBackup, restoreBackup, backupNudge, Marks, Lib, FIND, findRun, findStep, openFile, setInk };
 })();
